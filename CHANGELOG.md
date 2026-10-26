@@ -10,20 +10,20 @@ Git version control support (comparison features).
 
 **New features**
 - Added Git VCS backend: when a workspace directory is a Git repository, local changes, revision compare, browse, and overview modes are automatically available
-- A workspace may be a subfolder of a Git repository: only changes below it are listed, with file names relative to the workspace
 - When both SVN and Git are detected in the same workspace, a segmented selector appears in the header bar for one-click VCS switching; the file list and status reload automatically after switching
+- A workspace may be a subfolder of a Git repository: only changes below it are listed, with file names relative to the workspace
 - VCS choice is persisted per workspace in `config.json` and remembered across restarts
 - Capability-based feature gating: semantic merge and remote update are SVN-only features; in Git mode the corresponding tabs and buttons are automatically disabled and greyed out
 - All legacy `/api/svn/*` routes remain backward compatible; new generic `/api/vcs/*` routes are also available
 
-**Architecture improvements**
+**Internal**
 - New `vcs_common.py`: extracted shared utilities (subprocess window hiding, encoding detection) used by both SVN and Git backends
 - New `git_helper.py` (~470 lines): full Git CLI integration with the same interface as `svn_helper.py` (`is_available`, `get_modified_files`, `get_log`, `get_base_content_raw`, `get_file_at_revision_raw`, etc.)
 - Git file contents are fetched with `<rev>:./<path>` relative to the working directory, so lookups no longer depend on how a path is spelled (Windows 8.3 short names such as `RUNNER~1`, drive-letter case, symlinks)
 - `svn_helper.py` gains VCS interface constants: `BASE_LABEL`, `parse_revision()`, `revision_label()`
 - `server.py` gains VCS detection cache (30s TTL), active VCS dispatch layer, full VCS state and capability reporting in `/api/config`, and a `POST /api/vcs/select` switching endpoint (malformed requests get a 400)
 
-**Git safety**
+**Internal / Git safety**
 - `GIT_OPTIONAL_LOCKS=0` prevents `index.lock` conflicts during polling
 - `GIT_TERMINAL_PROMPT=0` prevents credential prompts from blocking
 - SHA validation regex `^[0-9a-fA-F]{4,40}$` prevents command injection

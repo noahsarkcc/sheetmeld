@@ -197,6 +197,8 @@ python tests\test_updater.py
 python tests\test_api_merge.py
 python tests\test_regressions.py
 python tests\test_svn_update.py
+python tests\test_git_helper.py
+python tests\test_vcs_api.py
 node --test tests/test_frontend.js
 ```
 
@@ -208,9 +210,11 @@ Current coverage:
 - `test_api_merge.py`: 28 API cases covering preview / apply / svn-mark-resolved / recursive file listing / path-traversal rejection / SVN update `check_only` subdirectory conflict detection / conflict merge flow / data-corruption regressions / external-state drift
 - `test_regressions.py`: 10 XML/API cases covering encoding/BOM, rich-text replacement, sparse columns, and worksheet-structure guards
 - `test_svn_update.py`: 9 real SVN integration cases using disposable local repositories
+- `test_git_helper.py`: 30 Git integration cases using disposable local repositories, covering modified/added/deleted/conflicted files, workspaces that are repository subfolders, revision history, and Windows short paths
+- `test_vcs_api.py`: 14 VCS dispatch API cases covering SVN/Git detection and switching, capability guards, legacy routes, and subfolder workspaces
 - `test_frontend.js`: 12 rendering and localization cases covering escaping, shifted rows, and Chinese/English worksheet warnings
 
-The full suite contains **122 cases**. The SVN integration suite requires `svn` and `svnadmin` on PATH and explicitly skips when unavailable; frontend tests require Node.js 22+. These tools are test dependencies and are not required to run the packaged app.
+The full suite contains **166 cases**. The SVN integration suite requires `svn` and `svnadmin` on PATH and the Git suites require `git`; each explicitly skips when its tool is unavailable. Frontend tests require Node.js 22+. These tools are test dependencies and are not required to run the packaged app.
 
 See [tests/TESTING.md](tests/TESTING.md) for the full manual test walkthrough.
 

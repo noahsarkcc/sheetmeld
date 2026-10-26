@@ -19,9 +19,11 @@ Thanks for taking the time to consider contributing! SheetMeld is a small, focus
    python tests/test_api_merge.py  # 28 cases, mock SVN
    python tests/test_regressions.py # 10 XML/API cases
    python tests/test_svn_update.py  # 9 cases, requires svn + svnadmin
+   python tests/test_git_helper.py  # 30 cases, requires git
+   python tests/test_vcs_api.py     # 14 cases, requires git
    node --test tests/test_frontend.js # 12 cases, requires Node.js 22+
    ```
-4. **Add tests** for any new behavior. Python tests use plain `assert` + `print` or standard-library `unittest`; frontend tests use Node's built-in test runner. No pytest or additional test framework is required. The full suite has 122 cases; real SVN tests use disposable local repositories and explicitly skip when SVN tools are unavailable.
+4. **Add tests** for any new behavior. Python tests use plain `assert` + `print` or standard-library `unittest`; frontend tests use Node's built-in test runner. No pytest or additional test framework is required. The full suite has 166 cases; real SVN and Git tests use disposable local repositories and explicitly skip when the tools are unavailable.
 5. **Open a PR** against `main`. CI runs the Python suites on Python 3.8 / 3.10 / 3.12 and frontend tests with Node.js 22.
 
 ## Code style
@@ -67,9 +69,11 @@ Use the [bug report template](.github/ISSUE_TEMPLATE/bug_report.yml). Please inc
    python tests/test_api_merge.py  # 28 用例，mock SVN
    python tests/test_regressions.py # 10 个 XML/API 用例
    python tests/test_svn_update.py  # 9 用例，需要 svn + svnadmin
+   python tests/test_git_helper.py  # 30 用例，需要 git
+   python tests/test_vcs_api.py     # 14 用例，需要 git
    node --test tests/test_frontend.js # 12 用例，需要 Node.js 22+
    ```
-4. **新功能配新测试**。Python 测试使用 `assert` + `print` 或标准库 `unittest`；前端使用 Node 内置测试运行器，不引入 pytest 等额外测试框架。完整套件共 122 个用例；真实 SVN 测试只使用临时本地仓库，缺少 SVN 工具时明确跳过。
+4. **新功能配新测试**。Python 测试使用 `assert` + `print` 或标准库 `unittest`；前端使用 Node 内置测试运行器，不引入 pytest 等额外测试框架。完整套件共 166 个用例；真实 SVN / Git 测试只使用临时本地仓库，缺少对应工具时明确跳过。
 5. **提 PR** 到 `main`。CI 在 Python 3.8 / 3.10 / 3.12 上运行 Python 套件，并使用 Node.js 22 运行前端测试。
 
 ## 代码风格
