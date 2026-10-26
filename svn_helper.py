@@ -10,14 +10,29 @@ import re
 import urllib.parse
 from typing import Optional
 
+import vcs_common
+
+# ── VCS interface constants ──────────────────────────────────────────────────
+BASE_LABEL = "SVN BASE"
+
+
+def parse_revision(rev) -> int:
+    """Convert a client-supplied revision to int. Raises ValueError on bad input."""
+    return int(rev)
+
+
+def revision_label(entry: dict) -> str:
+    """Human-readable label for a log entry (e.g. 'r42')."""
+    return f"r{entry.get('revision', '?')}"
+
 
 # Hide the transient console window each subprocess would otherwise pop up
 # when SheetMeld runs in tray (pythonw / --noconsole) mode. Harmless on POSIX.
-_NO_WINDOW = 0x08000000 if os.name == "nt" else 0  # subprocess.CREATE_NO_WINDOW
+_NO_WINDOW = vcs_common._NO_WINDOW
 
 
 def _hidden_kwargs() -> dict:
-    return {"creationflags": _NO_WINDOW} if _NO_WINDOW else {}
+    return vcs_common.hidden_kwargs()
 
 
 def _is_url(target: str) -> bool:
@@ -78,17 +93,7 @@ def is_available() -> bool:
 
 def _decode_output(data: bytes) -> str:
     """Decode subprocess output, trying UTF-8 first, then system encoding (GBK on Chinese Windows)."""
-    if not data:
-        return ""
-    try:
-        return data.decode("utf-8")
-    except UnicodeDecodeError:
-        pass
-    try:
-        return data.decode("gbk")
-    except UnicodeDecodeError:
-        pass
-    return data.decode("utf-8", errors="replace")
+    return vcs_common.decode_output(data)
 
 
 def _run(*args, cwd=None, timeout=30) -> tuple:

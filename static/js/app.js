@@ -101,6 +101,23 @@ function formatSize(bytes) {
   return (bytes / 1024 / 1024).toFixed(1) + " MB";
 }
 
+// ── VCS helpers ──
+
+function vcsReady() {
+  return state.config && state.config.vcs_available;
+}
+
+function hasCapability(cap) {
+  return state.config && state.config.capabilities && state.config.capabilities[cap];
+}
+
+function revLabel(entry) {
+  if (entry.label) return entry.label;
+  const r = entry.revision;
+  if (typeof r === 'string' && r.length > 7) return r.substring(0, 7);
+  return `r${r}`;
+}
+
 // ── Init ──
 
 async function init() {
@@ -108,11 +125,11 @@ async function init() {
     state.config = await api("/api/config");
     renderHeader();
     await loadFiles();
-    if (state.config.svn_available) {
+    if (vcsReady()) {
       loadModifiedFiles();
       loadModifiedClassify();
       loadConflictedFiles();
-      startRemoteVersionCheck();
+      if (hasCapability('remote_update')) startRemoteVersionCheck();
     }
     setTimeout(checkUpdateSilent, 5000);
   } catch (e) {
@@ -133,14 +150,14 @@ async function loadFiles() {
 }
 
 async function loadModifiedFiles() {
-  const data = await api("/api/svn/modified");
+  const data = await api("/api/vcs/modified");
   state.modifiedFiles = data.files;
   renderFileList();
 }
 
 async function loadModifiedClassify() {
   try {
-    const data = await api("/api/svn/modified-classify");
+    const data = await api("/api/vcs/modified-classify");
     state.modifiedClassify = data.classify || {};
     renderFileList();
   } catch (_) { /* non-critical */ }
@@ -148,7 +165,7 @@ async function loadModifiedClassify() {
 
 async function loadConflictedFiles() {
   try {
-    const data = await api("/api/svn/conflicted");
+    const data = await api("/api/vcs/conflicted");
     state.conflictedFiles = data.files || [];
     renderFileList();
   } catch (_) { state.conflictedFiles = []; }
@@ -162,14 +179,39 @@ function isConflicted(name) {
 
 function renderHeader() {
   const cfg = state.config;
-  const badge = document.getElementById("svnBadge");
-  if (cfg.svn_available) {
-    badge.textContent = `SVN ${cfg.svn_version}`;
-    badge.className = "svn-badge";
+  const badge = document.getElementById("vcsBadge");
+  const selector = document.getElementById("vcsSelector");
+  const detected = cfg.vcs_detected || [];
+
+  if (detected.length >= 2) {
+    badge.style.display = "none";
+    selector.style.display = "inline-flex";
+    selector.innerHTML = detected.map(v => {
+      const version = v === "svn" ? (cfg.svn_version || "") : (cfg.git_version || "");
+      const label = v.toUpperCase() + (version ? ` ${version}` : "");
+      const active = v === cfg.vcs ? " active" : "";
+      return `<button class="${active}" onclick="switchVcs('${v}')">${escHtml(label)}</button>`;
+    }).join("");
   } else {
-    badge.textContent = t('svn.disconnected');
-    badge.className = "svn-badge offline";
+    selector.style.display = "none";
+    badge.style.display = "";
+    if (vcsReady()) {
+      badge.textContent = `${(cfg.vcs || "SVN").toUpperCase()} ${cfg.vcs_version || ""}`;
+      badge.className = "vcs-badge";
+    } else {
+      badge.textContent = t('vcs.disconnected');
+      badge.className = "vcs-badge offline";
+    }
   }
+
+  // Merge tab availability
+  const mergeTab = document.querySelector('.mode-tab[data-mode="merge"]');
+  if (mergeTab) {
+    const canMerge = hasCapability('semantic_merge');
+    mergeTab.disabled = !canMerge;
+    mergeTab.title = canMerge ? "" : t('vcs.mergeUnavailable');
+  }
+
   renderWorkspaceSelect();
 }
 
@@ -200,6 +242,57 @@ function hideWsSwitchOverlay() {
   if (el) el.style.display = "none";
 }
 
+async function switchVcs(name) {
+  if (state.updateContext || state.svnUpdateInFlight || state.mergeApplyInFlight) {
+    alert(t('vcs.inProgress'));
+    return;
+  }
+  try {
+    await api("/api/vcs/select", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ vcs: name }),
+    });
+    await reloadWorkspaceContext();
+    // If switching away from SVN while in merge mode, go back to local
+    if (state.mode === "merge" && !hasCapability('semantic_merge')) {
+      setMode("local");
+    }
+  } catch (e) {
+    alert(t('vcs.switchFailed', e.message));
+  }
+}
+
+async function reloadWorkspaceContext() {
+  state.selectedFile = null;
+  state.diff = null;
+  state.activeSheet = null;
+  state.overviewFiles = null;
+  state.overviewLog = [];
+  state.revLog = [];
+  state.modifiedClassify = {};
+  document.getElementById("updateBanner").style.display = "none";
+  _bannerDismissed = false;
+
+  state.config = await api("/api/config");
+  renderHeader();
+  await loadFiles();
+
+  if (vcsReady()) {
+    await Promise.allSettled([
+      loadModifiedFiles(),
+      loadModifiedClassify(),
+      loadConflictedFiles(),
+    ]);
+    if (hasCapability('remote_update')) startRemoteVersionCheck();
+  } else {
+    state.conflictedFiles = [];
+  }
+  if (state.mode === "overview") loadOverviewLog();
+  renderToolbar();
+  renderContent();
+}
+
 async function switchWorkspace(idx) {
   const cfg = state.config || {};
   const wsName = (cfg.workspaces && cfg.workspaces[idx] && cfg.workspaces[idx].name) || "";
@@ -211,39 +304,9 @@ async function switchWorkspace(idx) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ index: idx }),
     });
-    state.selectedFile = null;
-    state.diff = null;
-    state.activeSheet = null;
-    state.overviewFiles = null;
-    state.overviewLog = [];
-    state.revLog = [];
-    state.modifiedClassify = {};
-    document.getElementById("updateBanner").style.display = "none";
-    _bannerDismissed = false;
-
     setWsSwitchStep(t('workspace.stepLoadFiles'));
-    state.config = await api("/api/config");
-    renderHeader();
-    await loadFiles();
-
-    if (state.config.svn_available) {
-      setWsSwitchStep(t('workspace.stepLoadSvn'));
-      // allSettled so one slow / failing SVN call doesn't block the overlay
-      await Promise.allSettled([
-        loadModifiedFiles(),
-        loadModifiedClassify(),
-        loadConflictedFiles(),
-      ]);
-      // remote version check is a background poll; don't await
-      startRemoteVersionCheck();
-    } else {
-      state.conflictedFiles = [];
-    }
-    if (state.mode === "overview") {
-      loadOverviewLog();
-    }
-    renderToolbar();
-    renderContent();
+    await reloadWorkspaceContext();
+    setWsSwitchStep(t('workspace.stepLoadSvn'));
   } catch (e) {
     alert(t('workspace.switchFailed', e.message));
   } finally {
@@ -271,18 +334,7 @@ async function _doAddWorkspace(path) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ path }),
     });
-    state.selectedFile = null;
-    state.diff = null;
-    state.config = await api("/api/config");
-    renderHeader();
-    renderToolbar();
-    renderContent();
-    await loadFiles();
-    if (state.config.svn_available) {
-      loadModifiedFiles();
-      loadConflictedFiles();
-      startRemoteVersionCheck();
-    }
+    await reloadWorkspaceContext();
   } catch (e) {
     alert(t('workspace.addFailed', e.message));
   }
@@ -439,14 +491,7 @@ async function removeWorkspace() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ index: idx }),
     });
-    state.selectedFile = null;
-    state.diff = null;
-    state.config = await api("/api/config");
-    renderHeader();
-    await loadFiles();
-    if (state.config.svn_available) loadModifiedFiles();
-    renderToolbar();
-    renderContent();
+    await reloadWorkspaceContext();
   } catch (e) {
     alert(t('workspace.deleteFailed', e.message));
   }
@@ -464,7 +509,7 @@ function startRemoteVersionCheck() {
 }
 
 async function checkRemoteVersion() {
-  if (!state.config || !state.config.svn_available) return;
+  if (!state.config || !hasCapability('remote_update')) return;
   // 流程进行中（语义合并队列 / 正在更新）不要覆盖 banner
   if (state.updateContext || state.svnUpdateInFlight || state.mergeApplyInFlight) return;
   if (_bannerDismissed) return;
@@ -710,7 +755,7 @@ async function reloadAfterUpdate(options = {}) {
   state.config = await api("/api/config");
   renderHeader();
   await loadFiles();
-  if (state.config.svn_available) {
+  if (vcsReady()) {
     loadModifiedFiles();
     loadModifiedClassify();
     loadConflictedFiles();
@@ -807,7 +852,11 @@ async function setMode(mode) {
   }
 
   if (mode === "merge") {
-    if (state.config && state.config.svn_available) {
+    if (!hasCapability('semantic_merge')) {
+      setMode("local");
+      return;
+    }
+    if (vcsReady()) {
       await loadConflictedFiles();
     }
     // 防死循环：进 merge 模式时清掉非冲突 selectedFile，避免对它跑 doMergePreview() 后弹假"无差异"卡
@@ -894,11 +943,11 @@ function renderToolbar() {
       const e = state.revLog[0];
       tb.innerHTML = `
         <span style="font-size:13px;color:var(--text-bright)">${escHtml(state.selectedFile)}</span>
-        <span style="margin-left:12px;font-size:12px;color:var(--text-dim);padding:4px 8px;border:1px solid var(--border);border-radius:var(--radius);background:var(--bg)">r${e.revision} - ${escHtml(e.author)}</span>
+        <span style="margin-left:12px;font-size:12px;color:var(--text-dim);padding:4px 8px;border:1px solid var(--border);border-radius:var(--radius);background:var(--bg)">${escHtml(revLabel(e))} - ${escHtml(e.author)}</span>
         <span style="font-size:11px;color:var(--text-dim);margin-left:8px">${t('toolbar.singleRevision')}</span>`;
     } else {
       const opts = state.revLog.map(e =>
-        `<option value="${e.revision}">r${e.revision} - ${escHtml(e.author)} - ${escHtml(e.message.substring(0, 30))}</option>`
+        `<option value="${e.revision}">${escHtml(revLabel(e))} - ${escHtml(e.author)} - ${escHtml(e.message.substring(0, 30))}</option>`
       ).join("");
       tb.innerHTML = `
         <span style="font-size:13px;color:var(--text-bright)">${escHtml(state.selectedFile)}</span>
@@ -1085,7 +1134,7 @@ function rowKeepsCells(row) {
 function renderOverviewToolbar() {
   const tb = document.getElementById("toolbar");
   const opts = state.overviewLog.map(e =>
-    `<option value="${e.revision}">r${e.revision} - ${escHtml(e.author)} - ${escHtml(e.message.substring(0, 40))}</option>`
+    `<option value="${e.revision}">${escHtml(revLabel(e))} - ${escHtml(e.author)} - ${escHtml(e.message.substring(0, 40))}</option>`
   ).join("");
   tb.innerHTML = `
     <label>${t('toolbar.oldRev')}</label>
@@ -1129,7 +1178,7 @@ async function doDiffLocal() {
 async function loadRevLog() {
   if (!state.selectedFile) return;
   try {
-    const data = await api(`/api/svn/log?file=${encodeURIComponent(state.selectedFile)}&limit=30`);
+    const data = await api(`/api/vcs/log?file=${encodeURIComponent(state.selectedFile)}&limit=30`);
     state.revLog = data.entries;
     renderToolbar();
   } catch (e) {
@@ -1721,7 +1770,7 @@ function setActiveSheet(name) {
 
 async function loadOverviewLog() {
   try {
-    const data = await api("/api/svn/dir-log?limit=50");
+    const data = await api("/api/vcs/dir-log?limit=50");
     state.overviewLog = data.entries;
     renderOverviewToolbar();
   } catch (e) {
@@ -1829,7 +1878,7 @@ function renderOverviewView(container) {
   }
 
   let html = `<div class="overview-summary">`;
-  html += `<span>r${ov.rev_old} \u2192 r${ov.rev_new}</span>`;
+  html += `<span>${escHtml(ov.rev_old_label || revLabel({revision: ov.rev_old}))} \u2192 ${escHtml(ov.rev_new_label || revLabel({revision: ov.rev_new}))}</span>`;
   html += `<span class="stat">${t('overview.totalFiles', ov.total_files)}</span>`;
   html += `<span class="stat">${t('overview.dataChanged', ov.data_changed_files)}</span>`;
   if (state.overviewFilter === "data-only") {
@@ -2817,10 +2866,10 @@ document.addEventListener("DOMContentLoaded", () => {
   let _refreshCycle = 0;
   setInterval(async () => {
     _refreshCycle++;
-    if (_refreshCycle % 4 === 0 && state.config && state.config.svn_available && !state.loading) {
+    if (_refreshCycle % 4 === 0 && vcsReady() && !state.loading) {
       loadModifiedFiles();
     }
-    if (_refreshCycle % 10 === 0 && state.config && state.config.svn_available && !state.loading) {
+    if (_refreshCycle % 10 === 0 && vcsReady() && !state.loading) {
       loadModifiedClassify();
       // 30 秒在 merge 模式也刷一次 SVN 冲突列表，捕获用户在命令行 svn resolve
       // 之后的状态变化（否则列表会停在 setMode 时拉的快照上）。

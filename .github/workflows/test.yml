@@ -30,10 +30,10 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Install SVN for integration tests
+      - name: Install SVN and Git for integration tests
         run: |
           sudo apt-get update
-          sudo apt-get install -y subversion
+          sudo apt-get install -y subversion git
 
       - name: Install dependencies
         run: |
@@ -57,6 +57,12 @@ jobs:
 
       - name: Run real SVN integration tests
         run: python tests/test_svn_update.py
+
+      - name: Run git_helper unit tests
+        run: python tests/test_git_helper.py
+
+      - name: Run VCS API integration tests
+        run: python tests/test_vcs_api.py
 
       - name: Run frontend regressions
         run: node --test tests/test_frontend.js

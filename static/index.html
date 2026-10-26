@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>SheetMeld</title>
-  <link rel="stylesheet" href="/static/css/style.css?v=29">
+  <link rel="stylesheet" href="/static/css/style.css?v=30">
 </head>
 <body>
   <div class="app">
@@ -14,7 +14,10 @@
       <button class="ws-add-btn" id="wsAddBtn" data-i18n-title="workspace.add" title="添加工作区">+</button>
       <button class="ws-remove-btn" id="wsRemoveBtn" data-i18n-title="workspace.remove" title="删除当前工作区">&minus;</button>
       <button class="ws-open-btn" id="wsOpenBtn" data-i18n-title="workspace.openDir" title="打开工作区目录">&#128194;</button>
-      <span class="svn-badge offline" id="svnBadge">SVN</span>
+      <span class="vcs-badge-container" id="vcsBadgeContainer">
+        <span class="vcs-badge offline" id="vcsBadge">VCS</span>
+        <span class="vcs-selector" id="vcsSelector" style="display:none"></span>
+      </span>
       <div class="spacer"></div>
       <button class="settings-btn" id="settingsBtn" data-i18n-title="settings.title" title="设置">&#9881;<span class="update-dot" id="updateDot" hidden></span></button>
       <button class="lang-toggle" id="langToggle" data-i18n-title="lang.toggle" title="切换语言 / Switch language">EN</button>
@@ -68,7 +71,7 @@
     </div>
   </div>
 
-  <script src="/static/js/i18n.js?v=30"></script>
-  <script src="/static/js/app.js?v=31"></script>
+  <script src="/static/js/i18n.js?v=31"></script>
+  <script src="/static/js/app.js?v=32"></script>
 </body>
 </html>

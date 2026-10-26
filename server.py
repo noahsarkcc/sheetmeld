@@ -2,7 +2,7 @@
 Flask server for SheetMeld.
 Provides REST API for parsing, diffing, and SVN integration.
 """
-__version__ = "1.5.2"
+__version__ = "1.6.0"
 
 import os
 import sys
@@ -21,6 +21,7 @@ import xlsx_parser
 import xml_differ
 import xml_merger
 import svn_helper
+import git_helper
 import updater
 
 try:
@@ -251,6 +252,8 @@ _config_lock = threading.RLock()
 def _load_config() -> dict:
     global _config
     with _config_lock:
+        if _config is not None:
+            return _config
         if os.path.isfile(CONFIG_PATH):
             try:
                 with open(CONFIG_PATH, "r", encoding="utf-8") as f:
@@ -337,12 +340,101 @@ def _rel_to_workdir(path: str, work_dir: str) -> str:
 
 
 def _normalize_svn_item(item: dict, work_dir: str) -> dict:
-    """Keep SVN item names aligned with /api/files relative names."""
+    """Keep SVN/Git item names aligned with /api/files relative names."""
     out = dict(item)
     rel = _rel_to_workdir(out.get("path", "") or out.get("name", ""), work_dir)
     if rel:
         out["name"] = rel
     return out
+
+
+# ── VCS detection / dispatch ─────────────────────────────────────────────────
+
+VCS_CAPABILITIES = {
+    "svn": {"remote_update": True, "semantic_merge": True},
+    "git": {"remote_update": False, "semantic_merge": False},
+}
+
+_vcs_detect_cache = {}  # path -> {"detected": [...], "ts": float}
+_vcs_detect_lock = threading.Lock()
+_VCS_DETECT_TTL = 30
+
+
+def _detect_vcs(wd: str, force: bool = False) -> list:
+    """Detect which VCS backends are present for *wd*.
+
+    Returns a list like ``["svn"]``, ``["git"]``, or ``["svn", "git"]``.
+    Results are cached with a 30-second TTL.  *force* bypasses the cache.
+    """
+    if not wd or not os.path.isdir(wd):
+        return []
+    key = os.path.normcase(os.path.realpath(wd))
+    now = time.time()
+    with _vcs_detect_lock:
+        cached = _vcs_detect_cache.get(key)
+        if not force and cached and now - cached["ts"] < _VCS_DETECT_TTL:
+            return cached["detected"]
+
+    detected = []
+    # Check git first (fast; uses git_helper._run, not svn_helper._run,
+    # so existing tests that mock svn_helper._run are unaffected).
+    try:
+        if git_helper.is_available() and git_helper.get_repo_info(wd) is not None:
+            detected.append("git")
+    except Exception:
+        pass
+    # For SVN we only call is_available() (which caches the binary path)
+    # and then walk up looking for a .svn directory. This avoids touching
+    # svn_helper._run, which tests frequently mock as a MagicMock sentinel
+    # that cannot be tuple-unpacked.
+    if svn_helper.is_available():
+        check = wd
+        while check:
+            if os.path.isdir(os.path.join(check, ".svn")):
+                detected.append("svn")
+                break
+            parent = os.path.dirname(check)
+            if parent == check:
+                break
+            check = parent
+    
+
+    # Canonical order: svn first (default when both present).
+    if "svn" in detected and "git" in detected:
+        detected = ["svn", "git"]
+
+    with _vcs_detect_lock:
+        _vcs_detect_cache[key] = {"detected": detected, "ts": time.time()}
+    return detected
+
+
+def _active_vcs(force_detect: bool = False) -> str:
+    """Return the currently-selected VCS name for the active workspace.
+
+    Falls back to ``"svn"`` when nothing is detected (preserves legacy
+    behaviour – endpoints will return ``svn not found`` as before).
+    """
+    cfg = _load_config()
+    wd = _get_work_dir()
+    detected = _detect_vcs(wd, force=force_detect)
+    if not detected:
+        return "svn"  # legacy fallback
+    # Read saved preference from workspace entry
+    idx = min(cfg.get("active_workspace", 0), len(cfg.get("workspaces", [])) - 1)
+    saved = ""
+    if 0 <= idx < len(cfg.get("workspaces", [])):
+        saved = cfg["workspaces"][idx].get("vcs", "")
+    if saved in detected:
+        return saved
+    return detected[0]
+
+
+def _vcs():
+    """Return the helper module for the active VCS."""
+    name = _active_vcs()
+    if name == "git":
+        return git_helper
+    return svn_helper
 
 
 @app.route("/")
@@ -403,20 +495,52 @@ def view_log():
 
 @app.route("/api/config")
 def api_config():
-    """Return current configuration and SVN availability."""
+    """Return current configuration, VCS detection, and availability."""
     svn_avail = svn_helper.is_available()
     cfg = _load_config()
     wd = _get_work_dir()
+    detected = _detect_vcs(wd, force=True)
+    active = _active_vcs(force_detect=True)
+    vcs_mod = _vcs()
+    vcs_avail = active in detected and bool(wd) and os.path.isdir(wd)
     return jsonify({
         "version": __version__,
         "work_dir": wd,
-        "svn_available": svn_avail and bool(wd) and os.path.isdir(wd),
+        # Legacy fields (kept for backward compat)
+        "svn_available": svn_avail and bool(wd) and os.path.isdir(wd) and "svn" in detected,
         "svn_version": svn_helper.get_version() if svn_avail else None,
-        "svn_info": svn_helper.get_svn_info(wd) if svn_avail and wd and os.path.isdir(wd) else None,
+        "svn_info": svn_helper.get_svn_info(wd) if svn_avail and wd and os.path.isdir(wd) and "svn" in detected else None,
+        # New VCS fields
+        "vcs": active,
+        "vcs_detected": detected,
+        "vcs_available": vcs_avail,
+        "vcs_version": vcs_mod.get_version() if vcs_avail else None,
+        "capabilities": VCS_CAPABILITIES.get(active, {}),
+        "git_available": git_helper.is_available() and "git" in detected,
+        "git_version": git_helper.get_version() if git_helper.is_available() else None,
         "workspaces": cfg["workspaces"],
         "active_workspace": cfg["active_workspace"],
         "header_row": cfg.get("header_row", 1),
     })
+
+
+@app.route("/api/vcs/select", methods=["POST"])
+def api_vcs_select():
+    """Switch active VCS for the current workspace."""
+    body = request.get_json(force=True)
+    name = body.get("vcs", "").strip().lower()
+    cfg = _load_config()
+    wd = _get_work_dir()
+    detected = _detect_vcs(wd, force=True)
+    if name not in detected:
+        return jsonify({"error": f"VCS '{name}' not detected in workspace",
+                        "detected": detected}), 400
+    idx = min(cfg.get("active_workspace", 0), len(cfg.get("workspaces", [])) - 1)
+    if 0 <= idx < len(cfg.get("workspaces", [])):
+        cfg["workspaces"][idx]["vcs"] = name
+    save_err = _save_config()
+    logger.info("VCS switched: vcs=%s workspace=%s", name, wd)
+    return jsonify({"ok": True, "vcs": name, "warning": save_err})
 
 
 # --- In-app update -----------------------------------------------------------
@@ -631,6 +755,7 @@ def api_files():
 
     files = []
     for dirpath, _dirnames, filenames in os.walk(wd):
+        _dirnames[:] = [d for d in _dirnames if d not in (".git", ".svn")]
         for f in filenames:
             if f.lower().endswith(SUPPORTED_EXTENSIONS):
                 fpath = os.path.join(dirpath, f)
@@ -658,23 +783,27 @@ def api_file_mtime():
     return jsonify({"mtime": os.path.getmtime(fpath)})
 
 
+@app.route("/api/vcs/modified")
 @app.route("/api/svn/modified")
-def api_svn_modified():
+def api_vcs_modified():
     """Get locally modified XML files."""
-    if not svn_helper.is_available():
-        return jsonify({"error": "SVN not available"}), 503
+    vcs = _vcs()
+    if not vcs.is_available():
+        return jsonify({"error": "VCS not available"}), 503
     wd = _get_work_dir()
-    modified = [_normalize_svn_item(item, wd) for item in svn_helper.get_modified_files(wd)]
+    modified = [_normalize_svn_item(item, wd) for item in vcs.get_modified_files(wd)]
     return jsonify({"files": modified, "count": len(modified)})
 
 
+@app.route("/api/vcs/modified-classify")
 @app.route("/api/svn/modified-classify")
-def api_svn_modified_classify():
+def api_vcs_modified_classify():
     """Classify modified files: 'data' (substantive cell changes) or 'meta' (format/structure only)."""
-    if not svn_helper.is_available():
-        return jsonify({"error": "SVN not available"}), 503
+    vcs = _vcs()
+    if not vcs.is_available():
+        return jsonify({"error": "VCS not available"}), 503
     wd = _get_work_dir()
-    modified = [_normalize_svn_item(item, wd) for item in svn_helper.get_modified_files(wd)]
+    modified = [_normalize_svn_item(item, wd) for item in vcs.get_modified_files(wd)]
     hr = _get_header_row()
     result = {}
     for item in modified:
@@ -683,7 +812,7 @@ def api_svn_modified_classify():
             result[fname] = item["status"]
             continue
         try:
-            base = _get_base_content(item["path"])
+            base = vcs.get_base_content_raw(item["path"])
             if base is None:
                 result[fname] = "data"
                 continue
@@ -700,9 +829,11 @@ def api_svn_modified_classify():
     return jsonify({"classify": result})
 
 
+@app.route("/api/vcs/log")
 @app.route("/api/svn/log")
-def api_svn_log():
-    """Get SVN log for a file."""
+def api_vcs_log():
+    """Get VCS log for a file."""
+    vcs = _vcs()
     filename = request.args.get("file", "")
     limit = int(request.args.get("limit", "20"))
     if not filename:
@@ -712,7 +843,11 @@ def api_svn_log():
         return jsonify({"error": "Invalid file path"}), 400
     if not os.path.exists(fpath):
         return jsonify({"error": f"File not found: {filename}"}), 404
-    entries = svn_helper.get_log(fpath, limit=limit)
+    entries = vcs.get_log(fpath, limit=limit)
+    # Ensure every entry has a human-readable 'label' field
+    for e in entries:
+        if "label" not in e:
+            e["label"] = vcs.revision_label(e)
     return jsonify({"entries": entries, "count": len(entries)})
 
 
@@ -736,7 +871,8 @@ def api_parse():
 
 @app.route("/api/diff/local", methods=["POST"])
 def api_diff_local():
-    """Diff local working copy vs SVN BASE for a file."""
+    """Diff local working copy vs VCS BASE for a file."""
+    vcs = _vcs()
     body = request.get_json(force=True)
     filename = body.get("file", "")
     if not filename:
@@ -748,22 +884,22 @@ def api_diff_local():
     if not os.path.exists(fpath):
         return jsonify({"error": f"File not found: {filename}"}), 404
 
-    if not svn_helper.is_available():
-        return jsonify({"error": "SVN not available"}), 503
+    if not vcs.is_available():
+        return jsonify({"error": "VCS not available"}), 503
 
-    base_content = _get_base_content(fpath)
+    base_content = vcs.get_base_content_raw(fpath)
     if base_content is None:
-        print(f"[WARN] Failed to get SVN BASE for: {fpath}", flush=True)
-        return jsonify({"error": f"Failed to get SVN BASE version for {filename}. "
-                        "Please ensure the file is under SVN version control."}), 500
+        print(f"[WARN] Failed to get {vcs.BASE_LABEL} for: {fpath}", flush=True)
+        return jsonify({"error": f"Failed to get {vcs.BASE_LABEL} version for {filename}. "
+                        "Please ensure the file is under version control."}), 500
 
     try:
         hr = _get_header_row()
         old_data = _parse_content(base_content, filename, header_row=hr)
         new_data = _parse_file(fpath, header_row=hr)
         diff = xml_differ.diff_workbooks(old_data, new_data, id_column=body.get("id_column"))
-        diff["old_label"] = "SVN BASE"
-        diff["new_label"] = "工作副本"
+        diff["old_label"] = vcs.BASE_LABEL
+        diff["new_label"] = "\u5de5\u4f5c\u526f\u672c"
         diff["file"] = filename
         return jsonify(diff)
     except Exception as e:
@@ -774,7 +910,8 @@ def api_diff_local():
 
 @app.route("/api/diff/revisions", methods=["POST"])
 def api_diff_revisions():
-    """Diff two SVN revisions of a file."""
+    """Diff two VCS revisions of a file."""
+    vcs = _vcs()
     body = request.get_json(force=True)
     filename = body.get("file", "")
     rev_old = body.get("rev_old")
@@ -789,30 +926,34 @@ def api_diff_revisions():
     if fpath is None:
         return jsonify({"error": "Invalid file path"}), 400
 
-    if not svn_helper.is_available():
-        return jsonify({"error": "SVN not available"}), 503
+    if not vcs.is_available():
+        return jsonify({"error": "VCS not available"}), 503
 
-    old_content = _get_file_at_revision(fpath, int(rev_old))
+    parsed_old = vcs.parse_revision(rev_old)
+    old_content = vcs.get_file_at_revision_raw(fpath, parsed_old)
     if old_content is None:
         return jsonify({"error": f"Failed to get revision {rev_old}"}), 500
+
+    old_label = vcs.revision_label({"revision": rev_old})
 
     hr = _get_header_row()
     if str(rev_new).upper() == "WORKING":
         if not os.path.exists(fpath):
             return jsonify({"error": f"File not found: {filename}"}), 404
         new_data = _parse_file(fpath, header_row=hr)
-        new_label = "工作副本"
+        new_label = "\u5de5\u4f5c\u526f\u672c"
     else:
-        new_content = _get_file_at_revision(fpath, int(rev_new))
+        parsed_new = vcs.parse_revision(rev_new)
+        new_content = vcs.get_file_at_revision_raw(fpath, parsed_new)
         if new_content is None:
             return jsonify({"error": f"Failed to get revision {rev_new}"}), 500
         new_data = _parse_content(new_content, filename, header_row=hr)
-        new_label = f"r{rev_new}"
+        new_label = vcs.revision_label({"revision": rev_new})
 
     try:
         old_data = _parse_content(old_content, filename, header_row=hr)
         diff = xml_differ.diff_workbooks(old_data, new_data, id_column=body.get("id_column"))
-        diff["old_label"] = f"r{rev_old}"
+        diff["old_label"] = old_label
         diff["new_label"] = new_label
         diff["file"] = filename
         return jsonify(diff)
@@ -820,44 +961,55 @@ def api_diff_revisions():
         return jsonify({"error": str(e)}), 500
 
 
+@app.route("/api/vcs/dir-log")
 @app.route("/api/svn/dir-log")
-def api_svn_dir_log():
-    """Get SVN log for the entire work directory."""
-    if not svn_helper.is_available():
-        return jsonify({"error": "SVN not available"}), 503
+def api_vcs_dir_log():
+    """Get VCS log for the entire work directory."""
+    vcs = _vcs()
+    if not vcs.is_available():
+        return jsonify({"error": "VCS not available"}), 503
     limit = int(request.args.get("limit", "50"))
-    entries = svn_helper.get_dir_log(_get_work_dir(), limit=limit)
+    entries = vcs.get_dir_log(_get_work_dir(), limit=limit)
+    for e in entries:
+        if "label" not in e:
+            e["label"] = vcs.revision_label(e)
     return jsonify({"entries": entries, "count": len(entries)})
 
 
+@app.route("/api/vcs/changed-files")
 @app.route("/api/svn/changed-files")
-def api_svn_changed_files():
-    """Get list of files changed between two SVN revisions."""
-    if not svn_helper.is_available():
-        return jsonify({"error": "SVN not available"}), 503
+def api_vcs_changed_files():
+    """Get list of files changed between two VCS revisions."""
+    vcs = _vcs()
+    if not vcs.is_available():
+        return jsonify({"error": "VCS not available"}), 503
     rev_old = request.args.get("rev_old")
     rev_new = request.args.get("rev_new")
     if not rev_old or not rev_new:
         return jsonify({"error": "rev_old and rev_new required"}), 400
-    files = svn_helper.get_changed_files_between_revisions(
-        _get_work_dir(), int(rev_old), int(rev_new))
+    files = vcs.get_changed_files_between_revisions(
+        _get_work_dir(), vcs.parse_revision(rev_old), vcs.parse_revision(rev_new))
     return jsonify({"files": files, "count": len(files)})
 
 
 @app.route("/api/diff/overview", methods=["POST"])
 def api_diff_overview():
-    """Diff all changed XML files between two SVN revisions (version overview)."""
-    if not svn_helper.is_available():
-        return jsonify({"error": "SVN not available"}), 503
+    """Diff all changed XML files between two VCS revisions (version overview)."""
+    vcs = _vcs()
+    if not vcs.is_available():
+        return jsonify({"error": "VCS not available"}), 503
     body = request.get_json(force=True)
     rev_old = body.get("rev_old")
     rev_new = body.get("rev_new")
     if rev_old is None or rev_new is None:
         return jsonify({"error": "rev_old and rev_new required"}), 400
 
+    parsed_old = vcs.parse_revision(rev_old)
+    parsed_new = vcs.parse_revision(rev_new)
+
     wd = _get_work_dir()
-    changed = svn_helper.get_changed_files_between_revisions(
-        wd, int(rev_old), int(rev_new))
+    changed = vcs.get_changed_files_between_revisions(
+        wd, parsed_old, parsed_new)
 
     hr = _get_header_row()
     results = []
@@ -874,7 +1026,7 @@ def api_diff_overview():
 
         if item["status"] == "added":
             try:
-                new_content = _get_file_at_revision(fpath, int(rev_new))
+                new_content = vcs.get_file_at_revision_raw(fpath, parsed_new)
                 if new_content is None and os.path.exists(fpath):
                     new_data = _parse_file(fpath, header_row=hr)
                 elif new_content is not None:
@@ -894,8 +1046,8 @@ def api_diff_overview():
             continue
 
         try:
-            old_content = _get_file_at_revision(fpath, int(rev_old))
-            new_content = _get_file_at_revision(fpath, int(rev_new))
+            old_content = vcs.get_file_at_revision_raw(fpath, parsed_old)
+            new_content = vcs.get_file_at_revision_raw(fpath, parsed_new)
             if old_content is None or new_content is None:
                 results.append({"file": fname, "status": "error",
                                 "error": "Cannot get revision content"})
@@ -922,17 +1074,20 @@ def api_diff_overview():
         "data_changed_files": has_data_changes,
         "rev_old": rev_old,
         "rev_new": rev_new,
+        "rev_old_label": vcs.revision_label({"revision": rev_old}),
+        "rev_new_label": vcs.revision_label({"revision": rev_new}),
     })
 
 
 @app.route("/api/diff/batch", methods=["POST"])
 def api_diff_batch():
     """Batch diff all locally modified XML files."""
-    if not svn_helper.is_available():
-        return jsonify({"error": "SVN not available"}), 503
+    vcs = _vcs()
+    if not vcs.is_available():
+        return jsonify({"error": "VCS not available"}), 503
 
     wd = _get_work_dir()
-    modified = [_normalize_svn_item(item, wd) for item in svn_helper.get_modified_files(wd)]
+    modified = [_normalize_svn_item(item, wd) for item in vcs.get_modified_files(wd)]
     hr = _get_header_row()
     results = []
     for item in modified:
@@ -962,7 +1117,7 @@ def api_diff_batch():
             continue
 
         try:
-            base_content = _get_base_content(fpath)
+            base_content = vcs.get_base_content_raw(fpath)
             if base_content is None:
                 results.append({"file": item["name"], "status": "error", "error": "Cannot get BASE"})
                 continue
@@ -987,6 +1142,9 @@ def api_merge_preview():
     Body: {"file": "...", "theirs_rev"?: int or "HEAD"}
     XML-only feature; other extensions return 400.
     """
+    if _active_vcs() != "svn":
+        return jsonify({"error": "Semantic merge requires SVN mode",
+                        "error_code": "vcs_unsupported"}), 400
     if not svn_helper.is_available():
         return jsonify({"error": "SVN not available"}), 503
     body = request.get_json(force=True) or {}
@@ -1050,6 +1208,9 @@ def api_merge_apply():
     Re-runs three_way_diff so the merge plan is computed fresh from current
     on-disk state (so the merge is robust against concurrent edits).
     """
+    if _active_vcs() != "svn":
+        return jsonify({"error": "Semantic merge requires SVN mode",
+                        "error_code": "vcs_unsupported"}), 400
     if not svn_helper.is_available():
         return jsonify({"error": "SVN not available"}), 503
     body = request.get_json(force=True) or {}
@@ -1158,6 +1319,9 @@ def api_merge_apply():
 @app.route("/api/merge/svn-mark-resolved", methods=["POST"])
 def api_merge_svn_mark_resolved():
     """Mark a file as resolved in SVN's conflict state (svn resolve --accept working)."""
+    if _active_vcs() != "svn":
+        return jsonify({"error": "SVN mark-resolved requires SVN mode",
+                        "error_code": "vcs_unsupported"}), 400
     if not svn_helper.is_available():
         return jsonify({"error": "SVN not available"}), 503
     body = request.get_json(force=True) or {}
@@ -1181,6 +1345,9 @@ def api_merge_svn_mark_resolved():
 @app.route("/api/svn/remote-revision")
 def api_svn_remote_revision():
     """Get remote HEAD revision and local BASE revision for comparison."""
+    if _active_vcs() != "svn":
+        return jsonify({"error": "Remote revision check requires SVN mode",
+                        "error_code": "vcs_unsupported"}), 400
     if not svn_helper.is_available():
         return jsonify({"error": "SVN not available"}), 503
     wd = _get_work_dir()
@@ -1201,17 +1368,19 @@ def api_svn_remote_revision():
     })
 
 
+@app.route("/api/vcs/conflicted")
 @app.route("/api/svn/conflicted")
-def api_svn_conflicted():
-    """List files currently in SVN conflicted state (workspace-relative)."""
-    if not svn_helper.is_available():
-        return jsonify({"error": "SVN not available"}), 503
+def api_vcs_conflicted():
+    """List files currently in VCS conflicted state (workspace-relative)."""
+    vcs = _vcs()
+    if not vcs.is_available():
+        return jsonify({"error": "VCS not available"}), 503
     wd = _get_work_dir()
     if not wd:
         return jsonify({"files": [], "count": 0})
     rels = sorted({
         _rel_to_workdir(p, wd)
-        for p in svn_helper.get_conflicted_files(wd) if p
+        for p in vcs.get_conflicted_files(wd) if p
     })
     return jsonify({"files": rels, "count": len(rels)})
 
@@ -1219,6 +1388,9 @@ def api_svn_conflicted():
 @app.route("/api/svn/update", methods=["POST"])
 def api_svn_update():
     """Smart SVN update with conflict detection."""
+    if _active_vcs() != "svn":
+        return jsonify({"error": "SVN update requires SVN mode",
+                        "error_code": "vcs_unsupported"}), 400
     if not svn_helper.is_available():
         return jsonify({"error": "SVN not available"}), 503
     wd = _get_work_dir()
@@ -1393,6 +1565,7 @@ def _main():
     print(f"SheetMeld starting on http://localhost:{port}")
     print(f"Work directory: {_get_work_dir()}")
     print(f"SVN: {'available' if svn_helper.is_available() else 'not found'}")
+    print(f"Git: {'available (' + (git_helper.get_version() or '?') + ')' if git_helper.is_available() else 'not found'}")
     print(f"Tray: {'enabled' if use_tray else 'disabled (console mode)'}")
     print(f"Log file: {log_path}")
 

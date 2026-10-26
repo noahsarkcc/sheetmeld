@@ -12,6 +12,8 @@
   - [xml_parser.py / xlsx_parser.py — 工作簿解析器](#xml_parserpy--xlsx_parserpy--工作簿解析器)
   - [xml_differ.py — 语义 Diff 引擎](#xml_differpy--语义-diff-引擎)
   - [xml_merger.py — 三方语义合并引擎](#xml_mergerpy--三方语义合并引擎)
+  - [vcs_common.py — 共用工具](#vcs_commonpy--共用工具)
+  - [git_helper.py — Git 集成](#git_helperpy--git-集成)
   - [svn_helper.py — SVN 集成](#svn_helperpy--svn-集成)
   - [updater.py — 应用内自动更新](#updaterpy--应用内自动更新)
   - [server.py — Flask REST API](#serverpy--flask-rest-api)
@@ -31,6 +33,8 @@ sheetmeld/
 ├── xlsx_parser.py       # XLSX (Office Open XML) 解析器
 ├── xml_differ.py        # 语义 Diff 引擎
 ├── xml_merger.py        # 三方语义合并引擎（BASE/MINE/THEIRS）
+├── vcs_common.py        # SVN/Git 共用工具（子进程窗口隐藏、编码检测）
+├── git_helper.py        # Git CLI 集成
 ├── svn_helper.py        # SVN CLI 集成
 ├── updater.py           # 应用内自动更新（GitHub Releases + 加速代理）
 ├── tray.py              # 系统托盘集成（pystray + PIL）
@@ -52,6 +56,8 @@ sheetmeld/
 │   ├── setup_demo_svn.bat              # 一键搭建 SVN 演示仓库供手工 UI 测试
 │   ├── test_regressions.py             # XML/API 回归（10 用例）
 │   ├── test_svn_update.py              # 真实 SVN 集成（9 用例）
+│   ├── test_git_helper.py              # Git 集成（18 用例）
+│   ├── test_vcs_api.py                 # VCS API 集成（11 用例）
 │   ├── test_frontend.js                # 渲染与语言（12 用例）
 │   └── data/                           # 三方测试数据：base.xml / mine.xml / theirs.xml
 ├── README.md / README.zh-CN.md
@@ -68,7 +74,7 @@ sheetmeld/
 | 前端 | Vanilla JS + CSS | 零依赖 SPA，无需构建工具 |
 | XML 解析 | `xml.etree.ElementTree` | 标准库 |
 | XLSX 解析 | openpyxl | `read_only` + `data_only` 模式 |
-| 版本控制 | SVN CLI (subprocess) | 调用 svn 命令行获取版本信息 |
+| 版本控制 | SVN / Git CLI (subprocess) | 调用 svn/git 命令行获取版本信息；VCS 抽象层统一调度 |
 | 打包 | PyInstaller | 通过 `build.bat` 打包独立 exe |
 
 ---
@@ -157,12 +163,35 @@ sheetmeld/
 - **原子写入**：先写同目录临时文件，再 `os.replace()` 一次性替换目标文件。中途失败（磁盘满、进程被杀）不会留下半截文件，本地未提交修改不会丢失。
 - **行列数声明维护**（`_update_table_extent`）：若 `Table` 带 `ss:ExpandedRowCount` / `ss:ExpandedColumnCount`，写回前按实际内容范围增长（只增不减），避免 Excel 因实际行列数超出声明值而拒绝打开文件。
 
+### `vcs_common.py` — 共用工具
+
+从 `svn_helper` 提取的、SVN 和 Git 后端共用的底层工具：
+
+- `hidden_kwargs()`：Windows 下返回 `creationflags: CREATE_NO_WINDOW`，消除子进程闪黑窗
+- `decode_output(data)`：依次尝试 UTF-8、GBK、UTF-8(replace) 解码命令行输出
+
+### `git_helper.py` — Git 集成
+
+封装 Git CLI 调用，接口与 `svn_helper.py` 对齐，下游通过 `_vcs()` 分发后可用相同的函数名调用。
+
+- **自动检测**：`is_available()` 在 PATH 中查找 `git`，首次成功时打印版本并缓存
+- **环境变量**：所有 Git 子进程注入 `GIT_TERMINAL_PROMPT=0`（阻止凭据弹窗）和 `GIT_OPTIONAL_LOCKS=0`（防止轮询导致的 `index.lock` 冲突）
+- **VCS 接口常量**：`BASE_LABEL = "Git HEAD"`；`parse_revision()` 校验 SHA 格式（4~40 位十六进制）；`revision_label()` 取 SHA 前 7 位
+- `get_repo_info(path)`：通过 `git rev-parse --show-toplevel --show-prefix` 返回仓库根目录和相对前缀
+- `get_modified_files(wd)`：使用 `git status --porcelain=v1 -z` 解析变更，状态映射：`??` → added、`U*/AA/DD` → conflicted、`D` → deleted、`A` → added、其余 → modified
+- `get_base_content_raw(wd, path)`：通过 `git show HEAD:<repo-relative-path>` 获取 HEAD 版本原始字节
+- `get_file_at_revision_raw(wd, path, rev)`：通过 `git cat-file blob <rev>:<repo-relative-path>` 获取任意版本的文件内容
+- `get_log(wd, path, limit)`：使用 `git log --format=%H\x1f%an\x1f%aI\x1f%s` 解析提交记录
+- `get_changed_files_between_revisions(wd, rev1, rev2)`：使用 `git diff --name-status -z` 获取两版本间变更
+- SVN 专有功能（`smart_update`、`get_remote_update_status`、`get_conflict_info` 等）返回空/None/错误，不在 Git 模式下暴露
+
 ### `svn_helper.py` — SVN 集成
 
 封装 SVN CLI 调用，处理编码问题。
 
+- **VCS 接口常量**：`BASE_LABEL = "SVN BASE"`；`parse_revision()` 将版本号转为 `int`；`revision_label()` 返回 `r{revision}` 格式
+- 底层工具（`_hidden_kwargs`、`_decode_output`）已委托给 `vcs_common`，保留函数别名以兼容现有测试
 - 自动检测 `svn` 路径（PATH 中的 svn、TortoiseSVN 路径）
-- `_decode_output`：依次尝试 UTF-8、GBK、UTF-8(replace) 解码（仅用于命令行消息；文件内容统一走 raw 字节）
 - 所有操作都有超时保护
 - **远程 URL 策略**：`get_log` / `get_dir_log` / `get_file_at_revision` / `get_changed_files_between_revisions` 优先使用远程 URL（通过 `get_svn_info`），无需 `svn update` 即可看到最新版本历史
 - **URL 解码**：SVN 输出的 URL 对非 ASCII 文件名做百分号编码，`get_log` / `get_changed_files_between_revisions` 统一 `unquote` 后再与本地路径比较，保证中文文件名的冲突检测与历史过滤正确
@@ -187,25 +216,28 @@ sheetmeld/
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/config` | 配置 + SVN 状态 + 工作区列表 |
+| GET | `/api/config` | 配置 + VCS 状态（`vcs` / `vcs_detected` / `capabilities`）+ 工作区列表 |
+| POST | `/api/vcs/select` | 切换活跃 VCS（`{"vcs":"git"}`），持久化到 config |
 | GET, POST | `/api/workspaces`, `/workspaces/{switch,add,remove}` | 工作区 CRUD |
 | POST, GET | `/api/pick-dir`, `/api/browse-dir?path=` | 目录选择（原生 tkinter，fallback 到自制浏览器） |
 | GET | `/api/file-mtime?file=` | 文件最后修改时间（自动刷新用） |
-| GET | `/api/files` | 列出工作区文件（XML + XLSX） |
-| GET | `/api/svn/modified[-classify]` | 本地修改文件；`classify` 区分 `data`（实质数据变更）vs `meta`（仅格式） |
-| GET | `/api/svn/log`, `/api/svn/dir-log`, `/api/svn/changed-files` | 版本历史（文件 / 目录 / 两版本之间） |
-| GET | `/api/svn/remote-revision` | 远程 HEAD vs 本地 BASE 版本号对比 |
-| POST | `/api/svn/update` | 智能 SVN 更新（`check_only` 检测冲突；body 接受 `skip_files / theirs_files / mine_files / semantic_files`） |
-| GET  | `/api/svn/conflicted` | 列出当前处于 SVN 冲突状态的工作区文件（merge 模式默认过滤源） |
+| GET | `/api/files` | 列出工作区文件（XML + XLSX），自动跳过 `.git` / `.svn` 目录 |
+| GET | `/api/vcs/modified[-classify]` | 本地修改文件；`classify` 区分 `data` vs `meta`（旧 `/api/svn/modified` 兼容） |
+| GET | `/api/vcs/log`, `/api/vcs/dir-log`, `/api/vcs/changed-files` | 版本历史；Git 返回 SHA 标签（旧路由兼容） |
+| GET | `/api/svn/remote-revision` | 远程 HEAD vs 本地 BASE（**仅 SVN**，Git 模式返回 400 + `vcs_unsupported`） |
+| POST | `/api/svn/update` | 智能 SVN 更新（**仅 SVN**，Git 模式返回 400） |
+| GET  | `/api/svn/conflicted` | SVN 冲突文件列表（**仅 SVN**） |
 | GET | `/api/parse?file=` | 解析文件（自动识别 XML/XLSX） |
-| POST | `/api/diff/{local,revisions,overview,batch}` | Diff 接口 |
-| POST | `/api/merge/preview` | 三方合并预览（仅 .xml） |
-| POST | `/api/merge/apply` | 应用合并决议并写回 |
-| POST | `/api/merge/svn-mark-resolved` | 调用 `svn resolve --accept working` |
+| POST | `/api/diff/{local,revisions,overview,batch}` | Diff 接口（自动使用当前活跃 VCS 获取 BASE/版本内容） |
+| POST | `/api/merge/preview` | 三方合并预览（**仅 SVN**，仅 .xml） |
+| POST | `/api/merge/apply` | 应用合并决议并写回（**仅 SVN**） |
+| POST | `/api/merge/svn-mark-resolved` | 调用 `svn resolve --accept working`（**仅 SVN**） |
 | GET | `/api/update/check` | 检查新版本（缓存 1 小时，`?force=1` 跳过） |
 | POST | `/api/update/download` | 启动后台下载新版 exe |
 | GET | `/api/update/progress` | 下载进度 / 状态 |
 | POST | `/api/update/apply` | 自替换并重启（仅 frozen，源码模式 400） |
+
+**VCS 抽象层**：`server.py` 在启动时和请求处理时通过 `_detect_vcs(wd)` 检测工作区可用的 VCS（检查 `.svn` 目录和 `git rev-parse`），结果缓存 30 秒。`_active_vcs()` 读取配置中保存的偏好，`_vcs()` 返回对应的 `git_helper` 或 `svn_helper` 模块，后续代码统一调用 `vcs.get_modified_files()`、`vcs.parse_revision()` 等。SVN 专有功能（语义合并、远程更新）通过 `VCS_CAPABILITIES` 字典和 `_active_vcs() != "svn"` 守卫拦截。
 
 所有接收 `file` 参数的端点都经过 `_safe_workspace_path` 校验：路径 join 后取 `realpath`，必须落在当前工作区目录内，`..` 与绝对路径穿越一律返回 400。
 
@@ -318,10 +350,16 @@ python tests\test_regressions.py  # 10 用例
 # 6) 真实 SVN 集成（需要 svn + svnadmin）
 python tests\test_svn_update.py   # 9 用例
 
-# 7) 前端渲染和语言（需要 Node.js 22+）
+# 7) Git 集成（需要 git）
+python tests\test_git_helper.py   # 18 用例
+
+# 8) VCS API 集成（需要 git）
+python tests\test_vcs_api.py      # 11 用例
+
+# 9) 前端渲染和语言（需要 Node.js 22+）
 node --test tests/test_frontend.js # 12 用例
 
-# 8) 手工 UI 测试（需要 svn CLI）
+# 10) 手工 UI 测试（需要 svn CLI）
 tests\setup_demo_svn.bat        # 在 %TEMP%\xmldev_demo_svn\ 搭一个三方对齐的演示仓库
 start.bat                       # 然后在头部添加 wc 目录作为工作区
 ```

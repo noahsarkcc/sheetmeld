@@ -12,6 +12,8 @@
   - [xml_parser.py / xlsx_parser.py — workbook parsers](#xml_parserpy--xlsx_parserpy--workbook-parsers)
   - [xml_differ.py — semantic diff engine](#xml_differpy--semantic-diff-engine)
   - [xml_merger.py — three-way semantic merge engine](#xml_mergerpy--three-way-semantic-merge-engine)
+  - [vcs_common.py — shared utilities](#vcs_commonpy--shared-utilities)
+  - [git_helper.py — Git integration](#git_helperpy--git-integration)
   - [svn_helper.py — SVN integration](#svn_helperpy--svn-integration)
   - [updater.py — in-app auto-update](#updaterpy--in-app-auto-update)
   - [server.py — Flask REST API](#serverpy--flask-rest-api)
@@ -31,6 +33,8 @@ sheetmeld/
 ├── xlsx_parser.py       # XLSX (Office Open XML) parser
 ├── xml_differ.py        # Semantic diff engine
 ├── xml_merger.py        # Three-way semantic merge engine (BASE/MINE/THEIRS)
+├── vcs_common.py        # Shared utilities for SVN/Git (subprocess window hiding, encoding detection)
+├── git_helper.py        # Git CLI integration
 ├── svn_helper.py        # SVN CLI integration
 ├── updater.py           # In-app auto-update (GitHub Releases + acceleration proxy)
 ├── tray.py              # System tray integration (pystray + PIL)
@@ -52,6 +56,8 @@ sheetmeld/
 │   ├── setup_demo_svn.bat              # Bootstrap a demo SVN repo for manual UI tests
 │   ├── test_regressions.py             # XML/API regressions (10 cases)
 │   ├── test_svn_update.py              # Real SVN integration (9 cases)
+│   ├── test_git_helper.py              # Git integration (18 cases)
+│   ├── test_vcs_api.py                 # VCS API integration (11 cases)
 │   ├── test_frontend.js                # Rendering + localization (12 cases)
 │   └── data/                           # Three-way fixtures: base.xml / mine.xml / theirs.xml
 ├── README.md / README.zh-CN.md
@@ -68,7 +74,7 @@ sheetmeld/
 | Frontend | Vanilla JS + CSS | Zero-dependency SPA, no build step |
 | XML parsing | `xml.etree.ElementTree` | Standard library |
 | XLSX parsing | openpyxl | `read_only` + `data_only` mode |
-| VCS | SVN CLI (subprocess) | Invokes `svn` for version info |
+| VCS | SVN / Git CLI (subprocess) | Invokes `svn`/`git` for version info; VCS abstraction layer handles dispatch |
 | Packaging | PyInstaller | Builds a standalone exe via `build.bat` |
 
 ---
@@ -157,12 +163,35 @@ Cell-level + row-level three-way merge over SpreadsheetML 2003 (`.xml`) workbook
 - **Atomic write**: the result is serialized to a temp file in the same directory, then swapped in with a single `os.replace()`. A mid-write failure (disk full, killed process) can no longer leave a truncated file or lose uncommitted local edits.
 - **Table extent maintenance** (`_update_table_extent`): if the `Table` declares `ss:ExpandedRowCount` / `ss:ExpandedColumnCount`, they are grown (never shrunk) to cover the real content extent before writing, so Excel does not refuse to open the merged file.
 
+### `vcs_common.py` — shared utilities
+
+Low-level helpers extracted from `svn_helper` for reuse by both VCS backends:
+
+- `hidden_kwargs()`: returns `creationflags: CREATE_NO_WINDOW` on Windows to eliminate subprocess flash windows
+- `decode_output(data)`: tries UTF-8, then GBK, then UTF-8 with `replace` for CLI output decoding
+
+### `git_helper.py` — Git integration
+
+Wraps the Git CLI with the same interface as `svn_helper.py`, so downstream code can call both through `_vcs()` dispatch.
+
+- **Auto-detection**: `is_available()` finds `git` on PATH, prints the version on first success and caches
+- **Environment**: all Git subprocesses inject `GIT_TERMINAL_PROMPT=0` (blocks credential prompts) and `GIT_OPTIONAL_LOCKS=0` (prevents `index.lock` conflicts during polling)
+- **VCS interface constants**: `BASE_LABEL = "Git HEAD"`; `parse_revision()` validates SHA format (4–40 hex chars); `revision_label()` returns the first 7 chars of the SHA
+- `get_repo_info(path)`: runs `git rev-parse --show-toplevel --show-prefix` and returns the repo root and relative prefix
+- `get_modified_files(wd)`: parses `git status --porcelain=v1 -z`; status mapping: `??` → added, `U*/AA/DD` → conflicted, `D` → deleted, `A` → added, otherwise → modified
+- `get_base_content_raw(wd, path)`: `git show HEAD:<repo-relative-path>` for HEAD bytes
+- `get_file_at_revision_raw(wd, path, rev)`: `git cat-file blob <rev>:<repo-relative-path>` for arbitrary revisions
+- `get_log(wd, path, limit)`: `git log --format=%H\x1f%an\x1f%aI\x1f%s` parsed into structured entries
+- `get_changed_files_between_revisions(wd, rev1, rev2)`: `git diff --name-status -z` for inter-revision changes
+- SVN-only functions (`smart_update`, `get_remote_update_status`, `get_conflict_info`, etc.) return empty/None/error and are never exposed in Git mode
+
 ### `svn_helper.py` — SVN integration
 
 Wraps the SVN CLI and handles encoding.
 
+- **VCS interface constants**: `BASE_LABEL = "SVN BASE"`; `parse_revision()` converts to `int`; `revision_label()` returns `r{revision}` format
+- Low-level utilities (`_hidden_kwargs`, `_decode_output`) now delegate to `vcs_common`, retaining their names as aliases for test compatibility
 - Auto-detects the `svn` binary (PATH lookup, TortoiseSVN install paths)
-- `_decode_output`: tries UTF-8, then GBK, then UTF-8 with `replace` (CLI messages only; file content always uses the raw byte path)
 - All operations have timeout protection
 - **Remote-URL strategy**: `get_log` / `get_dir_log` / `get_file_at_revision` / `get_changed_files_between_revisions` prefer the remote URL (via `get_svn_info`), so the latest revision history is visible without `svn update`
 - **URL decoding**: SVN percent-encodes non-ASCII file names in URLs; `get_log` / `get_changed_files_between_revisions` `unquote` them before comparing against local paths, so conflict detection and history filtering work for Chinese file names
@@ -187,25 +216,28 @@ Update check / download / self-replace, implemented with the standard library on
 
 | Method | Path | Description |
 |---|---|---|
-| GET | `/api/config` | Config + SVN status + workspace list |
+| GET | `/api/config` | Config + VCS status (`vcs` / `vcs_detected` / `capabilities`) + workspace list |
+| POST | `/api/vcs/select` | Switch active VCS (`{"vcs":"git"}`), persisted to config |
 | GET, POST | `/api/workspaces`, `/workspaces/{switch,add,remove}` | Workspace CRUD |
 | POST, GET | `/api/pick-dir`, `/api/browse-dir?path=` | Directory chooser (native tkinter; falls back to a built-in browser) |
 | GET | `/api/file-mtime?file=` | Last modified time (for auto-refresh) |
-| GET | `/api/files` | List workspace files (XML + XLSX) |
-| GET | `/api/svn/modified[-classify]` | Locally modified files; `classify` splits into `data` (real change) vs `meta` (formatting only) |
-| GET | `/api/svn/log`, `/api/svn/dir-log`, `/api/svn/changed-files` | Revision history (file / dir / between two revs) |
-| GET | `/api/svn/remote-revision` | Remote HEAD vs local BASE comparison |
-| POST | `/api/svn/update` | Smart SVN update (`check_only` for conflict probing; body accepts `skip_files / theirs_files / mine_files / semantic_files`) |
-| GET  | `/api/svn/conflicted` | List workspace files currently in SVN conflict state (used as the merge-mode default filter) |
+| GET | `/api/files` | List workspace files (XML + XLSX), skipping `.git` / `.svn` dirs |
+| GET | `/api/vcs/modified[-classify]` | Locally modified files; `classify` splits `data` vs `meta` (legacy `/api/svn/modified` compatible) |
+| GET | `/api/vcs/log`, `/api/vcs/dir-log`, `/api/vcs/changed-files` | Revision history; Git returns SHA labels (legacy routes compatible) |
+| GET | `/api/svn/remote-revision` | Remote HEAD vs local BASE (**SVN only**; Git mode returns 400 + `vcs_unsupported`) |
+| POST | `/api/svn/update` | Smart SVN update (**SVN only**; Git mode returns 400) |
+| GET  | `/api/svn/conflicted` | SVN conflict file list (**SVN only**) |
 | GET | `/api/parse?file=` | Parse a file (auto-detects XML/XLSX) |
-| POST | `/api/diff/{local,revisions,overview,batch}` | Diff endpoints |
-| POST | `/api/merge/preview` | Three-way merge preview (`.xml` only) |
-| POST | `/api/merge/apply` | Apply resolutions and write back |
-| POST | `/api/merge/svn-mark-resolved` | Invoke `svn resolve --accept working` |
+| POST | `/api/diff/{local,revisions,overview,batch}` | Diff endpoints (auto-dispatch to active VCS for BASE/revision content) |
+| POST | `/api/merge/preview` | Three-way merge preview (**SVN only**, `.xml` only) |
+| POST | `/api/merge/apply` | Apply resolutions and write back (**SVN only**) |
+| POST | `/api/merge/svn-mark-resolved` | Invoke `svn resolve --accept working` (**SVN only**) |
 | GET | `/api/update/check` | Check for a newer release (cached 1h, `?force=1` bypasses) |
 | POST | `/api/update/download` | Start the background download of the new exe |
 | GET | `/api/update/progress` | Download progress / state |
 | POST | `/api/update/apply` | Self-replace and restart (frozen only; 400 in source mode) |
+
+**VCS abstraction layer**: `server.py` detects available VCS backends at startup and on request via `_detect_vcs(wd)` (checks for a `.svn` directory and runs `git rev-parse`), caching results for 30 seconds. `_active_vcs()` reads the saved per-workspace preference; `_vcs()` returns the corresponding `git_helper` or `svn_helper` module, and all subsequent code calls `vcs.get_modified_files()`, `vcs.parse_revision()`, etc. uniformly. SVN-only features (semantic merge, remote update) are gated by the `VCS_CAPABILITIES` dict and `_active_vcs() != "svn"` guards.
 
 Every endpoint accepting a `file` parameter goes through `_safe_workspace_path`: the joined path is resolved with `realpath` and must stay inside the active workspace — `..` and absolute-path traversal return 400.
 
@@ -318,10 +350,16 @@ python tests\test_regressions.py  # 10 cases
 # 6) Real SVN integration (requires svn + svnadmin)
 python tests\test_svn_update.py   # 9 cases
 
-# 7) Frontend rendering and localization (requires Node.js 22+)
+# 7) Git integration (requires git)
+python tests\test_git_helper.py   # 18 cases
+
+# 8) VCS API integration (requires git)
+python tests\test_vcs_api.py      # 11 cases
+
+# 9) Frontend rendering and localization (requires Node.js 22+)
 node --test tests/test_frontend.js # 12 cases
 
-# 8) Manual UI testing (requires the svn CLI)
+# 10) Manual UI testing (requires the svn CLI)
 tests\setup_demo_svn.bat        # Creates a three-way aligned demo repo at %TEMP%\xmldev_demo_svn\
 start.bat                       # Then add the wc directory as a workspace from the header
 ```

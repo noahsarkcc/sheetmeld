@@ -15,7 +15,7 @@ function app(withTranslations = false) {
   };
   const context = vm.createContext({
     window: { addEventListener() {} },
-    document: { documentElement: {}, addEventListener() {}, getElementById: get, querySelectorAll() { return []; } },
+    document: { documentElement: {}, addEventListener() {}, getElementById: get, querySelectorAll() { return []; }, querySelector() { return null; } },
     localStorage: { getItem() { return null; }, setItem() {} },
     requestAnimationFrame() {},
     setTimeout() { throw new Error('Unexpected delayed dismissal'); },
