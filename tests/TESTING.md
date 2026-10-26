@@ -41,7 +41,7 @@ python tests\test_vcs_api.py
 node --test tests/test_frontend.js
 ```
 
-The additional regressions cover XML encoding/structure, real SVN update behavior, Git integration, VCS API dispatch, and frontend escaping/row rendering. SVN integration tests create disposable local file:// repositories and require both `svn` and `svnadmin` on PATH; Git tests require `git` on PATH; frontend tests require Node.js 22+. The full local suite currently runs 151 tests.
+The additional regressions cover XML encoding/structure, real SVN update behavior, Git integration (including workspaces that are repository subfolders and Windows 8.3 short paths), VCS API dispatch, and frontend escaping/row rendering. SVN integration tests create disposable local file:// repositories and require both `svn` and `svnadmin` on PATH; Git tests require `git` on PATH; frontend tests require Node.js 22+. The full local suite currently runs 166 tests.
 
 Expected tail output:
 

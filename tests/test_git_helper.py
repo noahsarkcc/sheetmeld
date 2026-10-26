@@ -31,6 +31,17 @@ def _run_git(*args, cwd):
     return r.stdout.decode("utf-8", errors="replace").strip()
 
 
+def _short_path(path):
+    """Windows 8.3 short form of *path*; returns *path* unchanged elsewhere
+    (or when the volume has short names disabled)."""
+    if os.name != "nt":
+        return path
+    import ctypes
+    buf = ctypes.create_unicode_buffer(32768)
+    n = ctypes.windll.kernel32.GetShortPathNameW(path, buf, len(buf))
+    return buf.value if 0 < n < len(buf) else path
+
+
 @unittest.skipUnless(_git_available(), "git not installed")
 class TestGitHelper(unittest.TestCase):
 
@@ -204,19 +215,165 @@ class TestGitHelper(unittest.TestCase):
 
     # ── Conflicted files ─────────────────────────────────────────────────
 
-    def test_conflicted_files(self):
-        self._commit({"items.xml": "<base/>"}, msg="base")
+    def _make_conflict(self, relpath):
+        """Commit *relpath* on two branches and leave the repo mid-merge."""
+        self._commit({relpath: "<base/>"}, msg="base")
+        main = _run_git("rev-parse", "--abbrev-ref", "HEAD", cwd=self.tmpdir)
         _run_git("checkout", "-b", "branch_a", cwd=self.tmpdir)
-        self._commit({"items.xml": "<branch_a/>"}, msg="a")
-        _run_git("checkout", "master", cwd=self.tmpdir)
-        self._commit({"items.xml": "<master/>"}, msg="m")
+        self._commit({relpath: "<branch_a/>"}, msg="a")
+        _run_git("checkout", main, cwd=self.tmpdir)
+        self._commit({relpath: "<main/>"}, msg="m")
         try:
             _run_git("merge", "branch_a", cwd=self.tmpdir)
         except RuntimeError:
             pass  # merge conflict expected
+
+    def test_conflicted_files(self):
+        self._make_conflict("items.xml")
         conflicts = git_helper.get_conflicted_files(self.tmpdir)
         rel = [os.path.basename(c) for c in conflicts]
         self.assertIn("items.xml", rel)
+
+    # ── Workspace is a subdirectory of the repository ────────────────────
+    # `git status` reports paths relative to the repository root. Names and
+    # paths handed to the rest of the app must be relative to / rooted at the
+    # workspace, otherwise "config/xml/" ends up in the path twice.
+
+    def _write(self, relpath, content):
+        with open(os.path.join(self.tmpdir, relpath.replace("/", os.sep)),
+                  "w", encoding="utf-8") as f:
+            f.write(content)
+
+    def _subdir_repo(self):
+        """Commit files in several places; return the workspace (config/xml)."""
+        self._commit({
+            "root.xml": "<root/>",
+            "config/xml/items.xml": "<v1/>",
+            "config/xml/deep/skills.xml": "<s1/>",
+            "config/other/outside.xml": "<o1/>",
+        }, msg="v1")
+        return os.path.join(self.tmpdir, "config", "xml")
+
+    def test_workspace_relative(self):
+        rel = git_helper._workspace_relative
+        self.assertEqual(rel("a/b.xml", ""), "a/b.xml")
+        self.assertEqual(rel("config/xml/a.xml", "config/xml/"), "a.xml")
+        self.assertEqual(rel("Config/XML/a.xml", "config/xml/"), "a.xml")  # case-insensitive FS
+        self.assertIsNone(rel("config/other/a.xml", "config/xml/"))
+
+    def test_modified_files_subdir_workspace(self):
+        sub = self._subdir_repo()
+        for rel in ("root.xml", "config/xml/items.xml",
+                    "config/xml/deep/skills.xml", "config/other/outside.xml"):
+            self._write(rel, "<changed/>")
+        self._write("config/xml/new.xml", "<new/>")
+        mods = {m["name"]: m for m in git_helper.get_modified_files(sub)}
+        # only the workspace's own files, named relative to it
+        self.assertEqual(sorted(mods), ["deep/skills.xml", "items.xml", "new.xml"])
+        self.assertEqual(mods["new.xml"]["status"], "added")
+        for name, m in mods.items():
+            expected = os.path.join(sub, name.replace("/", os.sep))
+            self.assertEqual(os.path.normcase(m["path"]), os.path.normcase(expected))
+            self.assertTrue(os.path.isfile(m["path"]), m["path"])
+
+    def test_deleted_file_subdir_workspace(self):
+        sub = self._subdir_repo()
+        os.remove(os.path.join(sub, "items.xml"))
+        mods = git_helper.get_modified_files(sub)
+        self.assertEqual([(m["name"], m["status"]) for m in mods],
+                         [("items.xml", "deleted")])
+
+    def test_base_content_subdir_workspace(self):
+        sub = self._subdir_repo()
+        self._write("config/xml/items.xml", "<v2/>")
+        (mod,) = git_helper.get_modified_files(sub)
+        self.assertEqual(git_helper.get_base_content_raw(mod["path"]), b"<v1/>")
+
+    def test_conflicted_files_subdir_workspace(self):
+        self._make_conflict("config/xml/items.xml")
+        sub = os.path.join(self.tmpdir, "config", "xml")
+        conflicts = git_helper.get_conflicted_files(sub)
+        self.assertEqual([os.path.normcase(c) for c in conflicts],
+                         [os.path.normcase(os.path.join(sub, "items.xml"))])
+
+    def test_changed_files_between_revisions_subdir_workspace(self):
+        sub = self._subdir_repo()
+        sha1 = _run_git("rev-parse", "HEAD", cwd=self.tmpdir)
+        self._commit({"root.xml": "<root2/>", "config/xml/items.xml": "<v2/>",
+                      "config/other/outside.xml": "<o2/>"}, msg="v2")
+        sha2 = _run_git("rev-parse", "HEAD", cwd=self.tmpdir)
+        changed = git_helper.get_changed_files_between_revisions(sub, sha1, sha2)
+        self.assertEqual([c["name"] for c in changed], ["items.xml"])
+        self.assertTrue(os.path.isfile(changed[0]["path"]))
+
+    def test_logs_subdir_workspace(self):
+        sub = self._subdir_repo()
+        self._commit({"root.xml": "<root2/>"}, msg="root only")
+        self._commit({"config/xml/items.xml": "<v2/>"}, msg="items")
+        self.assertEqual([e["message"] for e in git_helper.get_dir_log(sub)],
+                         ["items", "v1"])
+        self.assertEqual(
+            [e["message"] for e in git_helper.get_log(os.path.join(sub, "items.xml"))],
+            ["items", "v1"])
+
+    # ── get_file_at_revision_raw edge cases ──────────────────────────────
+
+    def test_file_at_revision_directory_removed(self):
+        """The folder is gone from the working tree: git runs from an ancestor."""
+        self._commit({"gone/a/b/items.xml": "<v1/>"}, msg="v1")
+        sha = _run_git("rev-parse", "HEAD", cwd=self.tmpdir)
+        shutil.rmtree(os.path.join(self.tmpdir, "gone"))
+        raw = git_helper.get_file_at_revision_raw(
+            os.path.join(self.tmpdir, "gone", "a", "b", "items.xml"), sha)
+        self.assertEqual(raw, b"<v1/>")
+
+    def test_file_at_revision_missing(self):
+        self._commit({"a.xml": "<a/>"})
+        self.assertIsNone(git_helper.get_file_at_revision_raw(
+            os.path.join(self.tmpdir, "nope.xml"), "HEAD"))
+        self.assertIsNone(git_helper.get_file_at_revision_raw(
+            os.path.join(self.tmpdir, "a.xml"), "0" * 40))
+
+    def test_file_at_revision_outside_repo(self):
+        plain = tempfile.mkdtemp(prefix="xmldev_noGit_")
+        try:
+            self.assertIsNone(git_helper.get_file_at_revision_raw(
+                os.path.join(plain, "a.xml"), "HEAD"))
+        finally:
+            shutil.rmtree(plain, ignore_errors=True)
+
+    # ── Windows 8.3 short paths ──────────────────────────────────────────
+
+    @unittest.skipUnless(os.name == "nt", "8.3 short names only exist on Windows")
+    def test_short_path_workspace(self):
+        """CI runners hand out 8.3 temp paths (RUNNER~1). Git reports the long
+        form, so nothing may depend on the two spellings matching."""
+        long_ws = os.path.join(self.tmpdir, "a_rather_long_workspace_dir")
+        self._commit({"a_rather_long_workspace_dir/items.xml": "<v1/>"}, msg="v1")
+        sha = _run_git("rev-parse", "HEAD", cwd=self.tmpdir)
+        short_ws = _short_path(long_ws)
+        if os.path.normcase(short_ws) == os.path.normcase(long_ws):
+            self.skipTest("8.3 short names are disabled on this volume")
+        self._write("a_rather_long_workspace_dir/items.xml", "<v2/>")
+
+        item = os.path.join(short_ws, "items.xml")
+        self.assertEqual(git_helper.get_file_at_revision_raw(item, sha), b"<v1/>")
+        self.assertEqual(git_helper.get_base_content_raw(item), b"<v1/>")
+        mods = git_helper.get_modified_files(short_ws)
+        self.assertEqual([m["name"] for m in mods], ["items.xml"])
+        self.assertTrue(os.path.isfile(mods[0]["path"]))
+
+    @unittest.skipUnless(os.name == "nt", "case-insensitive paths are a Windows thing")
+    def test_workspace_path_with_different_case(self):
+        sub = self._subdir_repo()
+        self._write("config/xml/items.xml", "<v2/>")
+        upper = os.path.join(self.tmpdir, "CONFIG", "XML")
+        self.assertTrue(os.path.isdir(upper))
+        mods = git_helper.get_modified_files(upper)
+        self.assertEqual([m["name"] for m in mods], ["items.xml"])
+        self.assertEqual(
+            git_helper.get_base_content_raw(os.path.join(upper, "items.xml")),
+            b"<v1/>")
 
 
 if __name__ == "__main__":

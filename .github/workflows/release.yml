@@ -34,7 +34,7 @@ jobs:
 
       - name: Run tests
         run: |
-          $scripts = @('test_merger.py', 'test_differ.py', 'test_updater.py', 'test_api_merge.py', 'test_regressions.py', 'test_svn_update.py')
+          $scripts = @('test_merger.py', 'test_differ.py', 'test_updater.py', 'test_api_merge.py', 'test_regressions.py', 'test_svn_update.py', 'test_git_helper.py', 'test_vcs_api.py')
           foreach ($script in $scripts) {
             python "tests/$script"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

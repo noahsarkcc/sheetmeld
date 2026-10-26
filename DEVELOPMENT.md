@@ -56,8 +56,8 @@ sheetmeld/
 │   ├── setup_demo_svn.bat              # Bootstrap a demo SVN repo for manual UI tests
 │   ├── test_regressions.py             # XML/API regressions (10 cases)
 │   ├── test_svn_update.py              # Real SVN integration (9 cases)
-│   ├── test_git_helper.py              # Git integration (18 cases)
-│   ├── test_vcs_api.py                 # VCS API integration (11 cases)
+│   ├── test_git_helper.py              # Git integration (30 cases)
+│   ├── test_vcs_api.py                 # VCS API integration (14 cases)
 │   ├── test_frontend.js                # Rendering + localization (12 cases)
 │   └── data/                           # Three-way fixtures: base.xml / mine.xml / theirs.xml
 ├── README.md / README.zh-CN.md
@@ -177,12 +177,13 @@ Wraps the Git CLI with the same interface as `svn_helper.py`, so downstream code
 - **Auto-detection**: `is_available()` finds `git` on PATH, prints the version on first success and caches
 - **Environment**: all Git subprocesses inject `GIT_TERMINAL_PROMPT=0` (blocks credential prompts) and `GIT_OPTIONAL_LOCKS=0` (prevents `index.lock` conflicts during polling)
 - **VCS interface constants**: `BASE_LABEL = "Git HEAD"`; `parse_revision()` validates SHA format (4–40 hex chars); `revision_label()` returns the first 7 chars of the SHA
-- `get_repo_info(path)`: runs `git rev-parse --show-toplevel --show-prefix` and returns the repo root and relative prefix
-- `get_modified_files(wd)`: parses `git status --porcelain=v1 -z`; status mapping: `??` → added, `U*/AA/DD` → conflicted, `D` → deleted, `A` → added, otherwise → modified
-- `get_base_content_raw(wd, path)`: `git show HEAD:<repo-relative-path>` for HEAD bytes
-- `get_file_at_revision_raw(wd, path, rev)`: `git cat-file blob <rev>:<repo-relative-path>` for arbitrary revisions
-- `get_log(wd, path, limit)`: `git log --format=%H\x1f%an\x1f%aI\x1f%s` parsed into structured entries
-- `get_changed_files_between_revisions(wd, rev1, rev2)`: `git diff --name-status -z` for inter-revision changes
+- `get_repo_info(path)`: runs `git rev-parse --show-toplevel --show-prefix` and returns `{"toplevel", "prefix"}`; `prefix` is the folder's position inside the repo (`""` at the root, `"config/xml/"` for a subfolder)
+- `get_modified_files(working_dir, extensions)`: parses `git status --porcelain=v1 -z --no-renames --untracked-files=all -- .`; status mapping: `??` → added, `U*/AA/DD` → conflicted, `D` → deleted, `A` → added, otherwise → modified. **The workspace may be a subfolder of the repo**: `git status` always prints paths relative to the repo *root* (never to the cwd), so `_workspace_relative()` strips `prefix` (case-insensitively, for Windows) and `name` / `path` end up relative to / rooted at the workspace; entries outside the workspace are dropped. Forgetting this doubles the folder in every path (`<workspace>/config/xml/config/xml/items.xml`)
+- `get_conflicted_files(working_dir)`: same parsing, keeps only conflict entries (`U*`, `AA`, `DD`) and returns absolute paths below the workspace
+- `get_base_content_raw(filepath)`: HEAD bytes, i.e. `get_file_at_revision_raw(filepath, "HEAD")`
+- `get_file_at_revision_raw(filepath, revision)`: `git cat-file blob <rev>:./<path>`, run from the file's closest existing ancestor folder (the folder may have been deleted since). The `./` makes git resolve the path relative to its cwd, so the code never compares path strings: Windows 8.3 short names (`RUNNER~1` on CI runners; git itself reports the long form), drive-letter case and symlinks all work. `revision` is `HEAD` or a hex SHA validated by `parse_revision()`
+- `get_log(path, limit)` / `get_dir_log(path, limit)`: `git log --format=%H\x1f%an\x1f%aI\x1f%s` parsed into structured entries (file / folder history)
+- `get_changed_files_between_revisions(path, rev_old, rev_new, extensions)`: `git diff --name-status -z --no-renames --relative <old> <new> -- .`; `--relative` already makes the paths relative to `path`
 - SVN-only functions (`smart_update`, `get_remote_update_status`, `get_conflict_info`, etc.) return empty/None/error and are never exposed in Git mode
 
 ### `svn_helper.py` — SVN integration
@@ -351,10 +352,10 @@ python tests\test_regressions.py  # 10 cases
 python tests\test_svn_update.py   # 9 cases
 
 # 7) Git integration (requires git)
-python tests\test_git_helper.py   # 18 cases
+python tests\test_git_helper.py   # 30 cases
 
 # 8) VCS API integration (requires git)
-python tests\test_vcs_api.py      # 11 cases
+python tests\test_vcs_api.py      # 14 cases
 
 # 9) Frontend rendering and localization (requires Node.js 22+)
 node --test tests/test_frontend.js # 12 cases

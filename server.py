@@ -252,8 +252,6 @@ _config_lock = threading.RLock()
 def _load_config() -> dict:
     global _config
     with _config_lock:
-        if _config is not None:
-            return _config
         if os.path.isfile(CONFIG_PATH):
             try:
                 with open(CONFIG_PATH, "r", encoding="utf-8") as f:
@@ -527,18 +525,26 @@ def api_config():
 @app.route("/api/vcs/select", methods=["POST"])
 def api_vcs_select():
     """Switch active VCS for the current workspace."""
-    body = request.get_json(force=True)
-    name = body.get("vcs", "").strip().lower()
-    cfg = _load_config()
+    body = request.get_json(force=True, silent=True)
+    if not isinstance(body, dict):
+        body = {}
+    name = str(body.get("vcs") or "").strip().lower()
     wd = _get_work_dir()
     detected = _detect_vcs(wd, force=True)
     if name not in detected:
         return jsonify({"error": f"VCS '{name}' not detected in workspace",
                         "detected": detected}), 400
-    idx = min(cfg.get("active_workspace", 0), len(cfg.get("workspaces", [])) - 1)
-    if 0 <= idx < len(cfg.get("workspaces", [])):
-        cfg["workspaces"][idx]["vcs"] = name
-    save_err = _save_config()
+    with _config_lock:
+        # _load_config() re-reads config.json (hand edits are picked up without
+        # a restart) and replaces the module-level dict that _save_config()
+        # writes. So load right before mutating, under the lock: a dict loaded
+        # earlier (e.g. before _get_work_dir()) would be orphaned and the
+        # change silently lost.
+        cfg = _load_config()
+        idx = min(cfg.get("active_workspace", 0), len(cfg.get("workspaces", [])) - 1)
+        if 0 <= idx < len(cfg.get("workspaces", [])):
+            cfg["workspaces"][idx]["vcs"] = name
+        save_err = _save_config()
     logger.info("VCS switched: vcs=%s workspace=%s", name, wd)
     return jsonify({"ok": True, "vcs": name, "warning": save_err})
 

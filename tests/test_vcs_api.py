@@ -35,6 +35,17 @@ def _run_git(*args, cwd):
     return r.stdout.decode("utf-8", errors="replace").strip()
 
 
+_ITEMS_XML = ('<?xml version="1.0"?>\n'
+              '<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"'
+              ' xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">'
+              '<Worksheet ss:Name="Items"><Table>'
+              '<Row><Cell><Data ss:Type="String">ID</Data></Cell>'
+              '<Cell><Data ss:Type="String">Name</Data></Cell></Row>'
+              '<Row><Cell><Data ss:Type="String">1</Data></Cell>'
+              '<Cell><Data ss:Type="String">Apple</Data></Cell></Row>'
+              '</Table></Worksheet></Workbook>')
+
+
 @unittest.skipUnless(_git_available(), "git not installed")
 class TestVcsApi(unittest.TestCase):
 
@@ -46,15 +57,7 @@ class TestVcsApi(unittest.TestCase):
         _run_git("config", "user.email", "test@local", cwd=self.tmpdir)
         fpath = os.path.join(self.tmpdir, "items.xml")
         with open(fpath, "w", encoding="utf-8") as f:
-            f.write('<?xml version="1.0"?>\n'
-                    '<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"'
-                    ' xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">'
-                    '<Worksheet ss:Name="Items"><Table>'
-                    '<Row><Cell><Data ss:Type="String">ID</Data></Cell>'
-                    '<Cell><Data ss:Type="String">Name</Data></Cell></Row>'
-                    '<Row><Cell><Data ss:Type="String">1</Data></Cell>'
-                    '<Cell><Data ss:Type="String">Apple</Data></Cell></Row>'
-                    '</Table></Worksheet></Workbook>')
+            f.write(_ITEMS_XML)
         _run_git("add", "items.xml", cwd=self.tmpdir)
         _run_git("commit", "-m", "init", cwd=self.tmpdir)
 
@@ -225,6 +228,69 @@ class TestVcsApi(unittest.TestCase):
         data = r.get_json()
         self.assertEqual(r.status_code, 200)
         self.assertEqual(data["old_label"], "Git HEAD")
+
+    # ── Workspace is a subdirectory of the git repository ────────────────
+    # `git status` paths are relative to the repo root; the API must still
+    # report names relative to the workspace (they are matched against
+    # /api/files) and resolve the files on disk.
+
+    def _use_subdir_workspace(self):
+        """Commit config/xml/items.xml and point the workspace at that folder."""
+        sub = os.path.join(self.tmpdir, "config", "xml")
+        os.makedirs(sub)
+        with open(os.path.join(sub, "items.xml"), "w", encoding="utf-8") as f:
+            f.write(_ITEMS_XML)
+        _run_git("add", "config", cwd=self.tmpdir)
+        _run_git("commit", "-m", "subdir", cwd=self.tmpdir)
+        self.config_data["workspaces"] = [{"name": "sub", "path": sub}]
+        with open(self.config_path, "w") as f:
+            json.dump(self.config_data, f)
+        return sub
+
+    def test_subdir_workspace_modified_diff_classify(self):
+        sub = self._use_subdir_workspace()
+        with open(os.path.join(sub, "items.xml"), "a") as f:
+            f.write("<!-- changed -->")
+        # a change elsewhere in the repo must not show up in this workspace
+        with open(os.path.join(self.tmpdir, "items.xml"), "a") as f:
+            f.write("<!-- outside -->")
+        with self._cfg_patch(), \
+             patch.object(svn_helper, "is_available", return_value=False):
+            r = self.client.get("/api/vcs/modified")
+            self.assertEqual(r.status_code, 200)
+            files = r.get_json()["files"]
+            self.assertEqual([f["name"] for f in files], ["items.xml"])
+            self.assertTrue(os.path.isfile(files[0]["path"]), files[0]["path"])
+
+            r = self.client.post("/api/diff/local", json={"file": "items.xml"})
+            self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+            self.assertEqual(r.get_json()["old_label"], "Git HEAD")
+
+            r = self.client.get("/api/vcs/modified-classify")
+            self.assertEqual(list(r.get_json()["classify"]), ["items.xml"])
+
+    # ── config.json handling ─────────────────────────────────────────────
+
+    def test_config_hand_edit_is_picked_up(self):
+        """README documents editing config.json by hand: no restart needed."""
+        with self._cfg_patch():
+            self.assertEqual(len(server._load_config()["workspaces"]), 1)
+            self.config_data["workspaces"].append(
+                {"name": "extra", "path": self.tmpdir})
+            with open(self.config_path, "w") as f:
+                json.dump(self.config_data, f)
+            self.assertEqual(len(server._load_config()["workspaces"]), 2)
+
+    def test_select_rejects_bad_body(self):
+        """A malformed request is a 400, not an unhandled exception."""
+        with self._cfg_patch(), \
+             patch.object(svn_helper, "is_available", return_value=False):
+            for payload in ({}, {"vcs": None}, {"vcs": ""}, ["git"]):
+                r = self.client.post("/api/vcs/select", json=payload)
+                self.assertEqual(r.status_code, 400, payload)
+            r = self.client.post("/api/vcs/select", data="not json",
+                                 content_type="application/json")
+            self.assertEqual(r.status_code, 400)
 
 
 if __name__ == "__main__":

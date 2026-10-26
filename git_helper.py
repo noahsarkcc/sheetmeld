@@ -184,8 +184,14 @@ _STATUS_MAP = {
 
 def get_modified_files(working_dir: str,
                        extensions: tuple = (".xml", ".xlsx", ".xls")) -> list:
-    """Get list of files with uncommitted changes (staged + unstaged + untracked)."""
-    if not _has_commits(working_dir):
+    """Get list of files with uncommitted changes (staged + unstaged + untracked).
+
+    Only files below *working_dir* are reported. ``name`` is relative to
+    *working_dir* and ``path`` is rooted at it, also when *working_dir* is just
+    a subdirectory of the repository.
+    """
+    info = get_repo_info(working_dir)
+    if info is None or not _has_commits(working_dir):
         return []
     rc, out, err = _run(
         "status", "--porcelain=v1", "-z", "--no-renames",
@@ -194,22 +200,48 @@ def get_modified_files(working_dir: str,
     )
     if rc != 0:
         return []
-    return _parse_status_z(out, working_dir, extensions)
+    return _parse_status_z(out, working_dir, extensions, info["prefix"])
+
+
+def _workspace_relative(fpath: str, prefix: str) -> Optional[str]:
+    """Convert a repo-root-relative path into one relative to the workspace.
+
+    ``git status --porcelain`` always prints paths relative to the repository
+    root, whatever directory it runs in. When the workspace is a subdirectory
+    of the repository, *prefix* (e.g. ``"config/xml/"``) has to be stripped,
+    otherwise joining the result onto the workspace path doubles the
+    directories. Returns None for paths outside the workspace.
+    """
+    if not prefix:
+        return fpath
+    # The prefix follows the case the workspace path was opened with, the
+    # index paths the case stored in the repository: compare case-insensitively
+    # (they only differ on case-insensitive filesystems).
+    if fpath[:len(prefix)].lower() != prefix.lower():
+        return None
+    return fpath[len(prefix):]
+
+
+def _iter_status_z(raw: str, prefix: str):
+    """Yield ``(XY, workspace-relative path)`` for each ``status -z`` entry."""
+    for entry in raw.split("\0"):
+        if len(entry) < 4:
+            continue
+        rel = _workspace_relative(entry[3:], prefix)
+        if rel:
+            yield entry[:2], rel
 
 
 def _parse_status_z(raw: str, working_dir: str,
-                     extensions: tuple) -> list:
-    """Parse NUL-delimited ``git status -z`` output."""
+                     extensions: tuple, prefix: str = "") -> list:
+    """Parse NUL-delimited ``git status -z`` output.
+
+    *prefix* is the workspace's position inside the repository (see
+    ``get_repo_info``); leave it empty when *working_dir* is the repo root.
+    """
     result = []
-    entries = raw.split("\0")
-    for entry in entries:
-        if len(entry) < 4:
-            continue
-        xy = entry[:2]
-        fpath = entry[3:]
-        if not fpath:
-            continue
-        if not any(fpath.lower().endswith(e) for e in extensions):
+    for xy, rel in _iter_status_z(raw, prefix):
+        if not any(rel.lower().endswith(e) for e in extensions):
             continue
 
         # Determine effective status
@@ -224,11 +256,10 @@ def _parse_status_z(raw: str, working_dir: str,
         else:
             status = "modified"
 
-        full = os.path.join(working_dir, fpath.replace("/", os.sep))
         result.append({
-            "path": full,
+            "path": os.path.join(working_dir, rel.replace("/", os.sep)),
             "status": status,
-            "name": fpath.replace("\\", "/"),
+            "name": rel.replace("\\", "/"),
         })
     return result
 
@@ -236,8 +267,9 @@ def _parse_status_z(raw: str, working_dir: str,
 # ── Conflicted files ─────────────────────────────────────────────────────────
 
 def get_conflicted_files(working_dir: str) -> list:
-    """List paths currently in a merge/rebase conflict state."""
-    if not _has_commits(working_dir):
+    """List paths (below *working_dir*) currently in a merge/rebase conflict state."""
+    info = get_repo_info(working_dir)
+    if info is None or not _has_commits(working_dir):
         return []
     rc, out, _ = _run(
         "status", "--porcelain=v1", "-z", "--no-renames",
@@ -246,16 +278,11 @@ def get_conflicted_files(working_dir: str) -> list:
     )
     if rc != 0:
         return []
-    result = []
-    entries = out.split("\0")
-    for entry in entries:
-        if len(entry) < 4:
-            continue
-        xy = entry[:2]
-        fpath = entry[3:]
-        if "U" in xy or xy in ("AA", "DD"):
-            result.append(os.path.join(working_dir, fpath.replace("/", os.sep)))
-    return result
+    return [
+        os.path.join(working_dir, rel.replace("/", os.sep))
+        for xy, rel in _iter_status_z(out, info["prefix"])
+        if "U" in xy or xy in ("AA", "DD")
+    ]
 
 
 # ── File content at revision ─────────────────────────────────────────────────
@@ -278,35 +305,28 @@ def get_file_at_revision_raw(filepath: str, revision) -> Optional[bytes]:
 
     *revision* must be a valid hex SHA or the literal string 'HEAD'.
     """
-    if str(revision).upper() != "HEAD":
+    if str(revision).upper() == "HEAD":
+        revision = "HEAD"
+    else:
         revision = parse_revision(revision)
 
-    # We need the path relative to the repo root to build the blob ref.
-    dirpath = os.path.dirname(os.path.abspath(filepath))
-    # The directory may have been deleted in later commits; walk up to find
-    # an existing ancestor we can run git commands in.
-    cwd = dirpath
-    while cwd and not os.path.isdir(cwd):
-        cwd = os.path.dirname(cwd)
-    if not cwd:
-        cwd = "."
+    abs_file = os.path.abspath(filepath)
+    # The directory may no longer exist in the working tree (deleted file /
+    # folder); run git from the closest existing ancestor instead.
+    cwd = os.path.dirname(abs_file)
+    while not os.path.isdir(cwd):
+        parent = os.path.dirname(cwd)
+        if parent == cwd:  # reached the root of a missing drive / share
+            return None
+        cwd = parent
 
-    info = get_repo_info(cwd)
-    if info is None:
-        return None
-
-    # Build repo-relative path
-    toplevel = info["toplevel"].replace("\\", "/").rstrip("/")
-    abs_file = os.path.abspath(filepath).replace("\\", "/")
-    if not abs_file.lower().startswith(toplevel.lower() + "/"):
-        return None
-    rel = abs_file[len(toplevel) + 1:]
-
-    blob_ref = f"{revision}:{rel}"
-    rc, out, err = _run_raw("cat-file", "blob", blob_ref, cwd=cwd, timeout=60)
-    if rc == 0:
-        return out
-    return None
+    # "<rev>:./<path>" is resolved by git relative to its current directory, so
+    # there is no need to know the repository root or to compare path strings
+    # (which breaks on 8.3 short names, symlinks and drive-letter case).
+    rel = os.path.relpath(abs_file, cwd).replace("\\", "/")
+    rc, out, _ = _run_raw("cat-file", "blob", f"{revision}:./{rel}",
+                          cwd=cwd, timeout=60)
+    return out if rc == 0 else None
 
 
 def get_file_at_revision(filepath: str, revision) -> Optional[str]:

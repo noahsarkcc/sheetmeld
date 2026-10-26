@@ -10,6 +10,7 @@ Git 版本控制支持（对比功能）。
 
 **新功能**
 - 新增 Git 版本控制后端：工作区目录为 Git 仓库时，自动支持本地变更查看、版本对比、浏览和总览功能
+- 工作区可以是 Git 仓库的子目录：只列出该子目录内的变更，文件名相对于工作区
 - 当工作区同时存在 SVN 和 Git 时，顶部标题栏显示分段选择器，一键切换版本控制系统；切换后自动重载文件列表和状态
 - VCS 选择持久化到 `config.json`（按工作区独立存储），重启后保留上次选择
 - 基于能力（capability）的功能分级：语义合并和远程更新仅在 SVN 模式下可用，Git 模式下相关 Tab 和按钮自动禁用并灰显
@@ -17,10 +18,10 @@ Git 版本控制支持（对比功能）。
 
 **架构改进**
 - 新增 `vcs_common.py`：提取 SVN 和 Git 共用的工具函数（子进程窗口隐藏、编码检测）
-- 新增 `git_helper.py`（~370 行）：完整 Git CLI 集成，接口与 `svn_helper.py` 对齐（`is_available`、`get_modified_files`、`get_log`、`get_base_content_raw`、`get_file_at_revision_raw` 等）
+- 新增 `git_helper.py`（~470 行）：完整 Git CLI 集成，接口与 `svn_helper.py` 对齐（`is_available`、`get_modified_files`、`get_log`、`get_base_content_raw`、`get_file_at_revision_raw` 等）
+- Git 文件内容通过相对当前目录的 `<rev>:./<path>` 获取，不再依赖路径写法是否一致（Windows 8.3 短路径如 `RUNNER~1`、盘符大小写、符号链接）
 - `svn_helper.py` 新增 VCS 接口常量：`BASE_LABEL`、`parse_revision()`、`revision_label()`
-- `server.py` 新增 VCS 检测缓存（30秒 TTL）、活跃 VCS 分发层、`/api/config` 返回完整 VCS 状态和能力集、`POST /api/vcs/select` 切换端点
-- `_load_config()` 增加缓存检查，避免同一请求内多次文件 I/O 导致对象引用断裂
+- `server.py` 新增 VCS 检测缓存（30秒 TTL）、活跃 VCS 分发层、`/api/config` 返回完整 VCS 状态和能力集、`POST /api/vcs/select` 切换端点（请求体非法时返回 400）
 
 **Git 安全措施**
 - `GIT_OPTIONAL_LOCKS=0` 防止轮询时 `index.lock` 冲突
@@ -28,9 +29,10 @@ Git 版本控制支持（对比功能）。
 - SHA 校验正则 `^[0-9a-fA-F]{4,40}$` 防止命令注入
 
 **测试**
-- 新增 `tests/test_git_helper.py`（18 个用例）：仓库信息、修改/新增/删除文件、中文文件名、二进制往返、版本历史、SHA 校验等
-- 新增 `tests/test_vcs_api.py`（11 个用例）：双 VCS 检测、VCS 切换持久化、能力守卫、旧路由兼容、Git 模式下 diff/log 等
-- 全量测试 151 个用例（Python 139 + 前端 12）全部通过
+- 新增 `tests/test_git_helper.py`（30 个用例）：仓库信息、修改/新增/删除/冲突文件、工作区为仓库子目录、中文文件名、二进制往返、版本历史、已删除目录下的文件、Windows 8.3 短路径与路径大小写、SHA 校验等
+- 新增 `tests/test_vcs_api.py`（14 个用例）：双 VCS 检测、VCS 切换持久化与非法请求、能力守卫、旧路由兼容、Git 模式下 diff/log、子目录工作区、`config.json` 手改热加载等
+- 发布流程（`release.yml`）的 Windows runner 现在也会运行 Git 与 VCS API 测试
+- 全量测试 166 个用例（Python 154 + 前端 12）全部通过
 
 ## v1.5.2（2026-09-05）
 

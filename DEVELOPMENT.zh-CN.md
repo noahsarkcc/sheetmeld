@@ -56,8 +56,8 @@ sheetmeld/
 │   ├── setup_demo_svn.bat              # 一键搭建 SVN 演示仓库供手工 UI 测试
 │   ├── test_regressions.py             # XML/API 回归（10 用例）
 │   ├── test_svn_update.py              # 真实 SVN 集成（9 用例）
-│   ├── test_git_helper.py              # Git 集成（18 用例）
-│   ├── test_vcs_api.py                 # VCS API 集成（11 用例）
+│   ├── test_git_helper.py              # Git 集成（30 用例）
+│   ├── test_vcs_api.py                 # VCS API 集成（14 用例）
 │   ├── test_frontend.js                # 渲染与语言（12 用例）
 │   └── data/                           # 三方测试数据：base.xml / mine.xml / theirs.xml
 ├── README.md / README.zh-CN.md
@@ -177,12 +177,13 @@ sheetmeld/
 - **自动检测**：`is_available()` 在 PATH 中查找 `git`，首次成功时打印版本并缓存
 - **环境变量**：所有 Git 子进程注入 `GIT_TERMINAL_PROMPT=0`（阻止凭据弹窗）和 `GIT_OPTIONAL_LOCKS=0`（防止轮询导致的 `index.lock` 冲突）
 - **VCS 接口常量**：`BASE_LABEL = "Git HEAD"`；`parse_revision()` 校验 SHA 格式（4~40 位十六进制）；`revision_label()` 取 SHA 前 7 位
-- `get_repo_info(path)`：通过 `git rev-parse --show-toplevel --show-prefix` 返回仓库根目录和相对前缀
-- `get_modified_files(wd)`：使用 `git status --porcelain=v1 -z` 解析变更，状态映射：`??` → added、`U*/AA/DD` → conflicted、`D` → deleted、`A` → added、其余 → modified
-- `get_base_content_raw(wd, path)`：通过 `git show HEAD:<repo-relative-path>` 获取 HEAD 版本原始字节
-- `get_file_at_revision_raw(wd, path, rev)`：通过 `git cat-file blob <rev>:<repo-relative-path>` 获取任意版本的文件内容
-- `get_log(wd, path, limit)`：使用 `git log --format=%H\x1f%an\x1f%aI\x1f%s` 解析提交记录
-- `get_changed_files_between_revisions(wd, rev1, rev2)`：使用 `git diff --name-status -z` 获取两版本间变更
+- `get_repo_info(path)`：通过 `git rev-parse --show-toplevel --show-prefix` 返回 `{"toplevel", "prefix"}`；`prefix` 是该目录在仓库内的位置（仓库根为 `""`，子目录如 `"config/xml/"`）
+- `get_modified_files(working_dir, extensions)`：使用 `git status --porcelain=v1 -z --no-renames --untracked-files=all -- .` 解析变更，状态映射：`??` → added、`U*/AA/DD` → conflicted、`D` → deleted、`A` → added、其余 → modified。**工作区可以是仓库的子目录**：`git status` 输出的路径永远相对于仓库**根**（而不是当前目录），因此由 `_workspace_relative()` 剥离 `prefix`（不区分大小写，兼顾 Windows），使 `name` / `path` 相对于/落在工作区内；工作区之外的条目被丢弃。漏掉这一步会让每个路径里的目录重复一遍（`<工作区>/config/xml/config/xml/items.xml`）
+- `get_conflicted_files(working_dir)`：同样的解析，只保留冲突条目（`U*`、`AA`、`DD`），返回工作区内的绝对路径
+- `get_base_content_raw(filepath)`：获取 HEAD 版本原始字节，即 `get_file_at_revision_raw(filepath, "HEAD")`
+- `get_file_at_revision_raw(filepath, revision)`：`git cat-file blob <rev>:./<path>`，在文件最近的已存在上级目录中执行（目录之后可能已被删除）。`./` 让 git 按自己的当前目录解析路径，因此代码里不再比较路径字符串：Windows 8.3 短路径（CI runner 上的 `RUNNER~1`，而 git 自己报告的是长路径）、盘符大小写、符号链接都不受影响。`revision` 为 `HEAD` 或经 `parse_revision()` 校验的十六进制 SHA
+- `get_log(path, limit)` / `get_dir_log(path, limit)`：使用 `git log --format=%H\x1f%an\x1f%aI\x1f%s` 解析提交记录（文件 / 目录历史）
+- `get_changed_files_between_revisions(path, rev_old, rev_new, extensions)`：使用 `git diff --name-status -z --no-renames --relative <old> <new> -- .` 获取两版本间变更；`--relative` 已使路径相对于 `path`
 - SVN 专有功能（`smart_update`、`get_remote_update_status`、`get_conflict_info` 等）返回空/None/错误，不在 Git 模式下暴露
 
 ### `svn_helper.py` — SVN 集成
@@ -351,10 +352,10 @@ python tests\test_regressions.py  # 10 用例
 python tests\test_svn_update.py   # 9 用例
 
 # 7) Git 集成（需要 git）
-python tests\test_git_helper.py   # 18 用例
+python tests\test_git_helper.py   # 30 用例
 
 # 8) VCS API 集成（需要 git）
-python tests\test_vcs_api.py      # 11 用例
+python tests\test_vcs_api.py      # 14 用例
 
 # 9) 前端渲染和语言（需要 Node.js 22+）
 node --test tests/test_frontend.js # 12 用例

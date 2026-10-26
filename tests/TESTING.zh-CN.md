@@ -41,7 +41,7 @@ python tests\test_vcs_api.py
 node --test tests/test_frontend.js
 ```
 
-新增 Git 集成测试和 VCS API 集成测试。SVN 测试只创建临时本地 file:// 仓库，需要 PATH 中有 `svn` 和 `svnadmin`；Git 测试需要 PATH 中有 `git`；前端测试需要 Node.js 22+。完整本地套件当前共 151 个测试。
+新增 Git 集成测试（含工作区为仓库子目录、Windows 8.3 短路径场景）和 VCS API 集成测试。SVN 测试只创建临时本地 file:// 仓库，需要 PATH 中有 `svn` 和 `svnadmin`；Git 测试需要 PATH 中有 `git`；前端测试需要 Node.js 22+。完整本地套件当前共 166 个测试。
 
 预期输出末尾：
 
