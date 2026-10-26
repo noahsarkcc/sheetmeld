@@ -32,6 +32,7 @@ Git version control support (comparison features).
 - New `tests/test_git_helper.py` (30 cases): repo info, modified/added/deleted/conflicted files, workspaces that are repository subfolders, Chinese filenames, binary round-trip, revision history, files in removed folders, Windows 8.3 short paths and path case, SHA validation, etc.
 - New `tests/test_vcs_api.py` (14 cases): dual VCS detection, VCS switch persistence and malformed requests, capability guards, legacy route compatibility, Git-mode diff/log, subfolder workspaces, `config.json` hand-edit reload, etc.
 - The release workflow (`release.yml`) now runs the Git and VCS API tests on the Windows runner as well
+- The Git test fixtures remove their temporary repositories completely (git's read-only object files used to survive `rmtree` on Windows and pile up in `%TEMP%`)
 - Full suite: 166 cases (154 Python + 12 frontend) all passing
 
 ## v1.5.2 (2026-09-05)

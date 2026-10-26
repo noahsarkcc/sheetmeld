@@ -6,6 +6,7 @@ Run: python tests/test_git_helper.py
 import os
 import sys
 import shutil
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -31,6 +32,24 @@ def _run_git(*args, cwd):
     return r.stdout.decode("utf-8", errors="replace").strip()
 
 
+def _rmtree(path):
+    """Remove a temp tree, including git's read-only object files.
+
+    ``shutil.rmtree(..., ignore_errors=True)`` silently leaves such trees
+    behind on Windows, so every test run would leak directories into %TEMP%.
+    """
+    def _force(func, p, _exc):
+        try:
+            os.chmod(p, stat.S_IWRITE)
+            func(p)
+        except OSError:
+            pass
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=_force)
+    else:
+        shutil.rmtree(path, onerror=_force)
+
+
 def _short_path(path):
     """Windows 8.3 short form of *path*; returns *path* unchanged elsewhere
     (or when the volume has short names disabled)."""
@@ -52,7 +71,7 @@ class TestGitHelper(unittest.TestCase):
         _run_git("config", "user.email", "test@local", cwd=self.tmpdir)
 
     def tearDown(self):
-        shutil.rmtree(self.tmpdir, ignore_errors=True)
+        _rmtree(self.tmpdir)
 
     def _commit(self, files, msg="commit"):
         for name, content in files.items():
@@ -88,7 +107,7 @@ class TestGitHelper(unittest.TestCase):
         try:
             self.assertIsNone(git_helper.get_repo_info(plain))
         finally:
-            shutil.rmtree(plain, ignore_errors=True)
+            _rmtree(plain)
 
     # ── get_modified_files ───────────────────────────────────────────────
 
@@ -211,7 +230,7 @@ class TestGitHelper(unittest.TestCase):
             self.assertEqual(git_helper.get_modified_files(empty), [])
             self.assertEqual(git_helper.get_dir_log(empty), [])
         finally:
-            shutil.rmtree(empty, ignore_errors=True)
+            _rmtree(empty)
 
     # ── Conflicted files ─────────────────────────────────────────────────
 
@@ -340,7 +359,7 @@ class TestGitHelper(unittest.TestCase):
             self.assertIsNone(git_helper.get_file_at_revision_raw(
                 os.path.join(plain, "a.xml"), "HEAD"))
         finally:
-            shutil.rmtree(plain, ignore_errors=True)
+            _rmtree(plain)
 
     # ── Windows 8.3 short paths ──────────────────────────────────────────
 

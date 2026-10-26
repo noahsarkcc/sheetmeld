@@ -365,6 +365,8 @@ tests\setup_demo_svn.bat        # 在 %TEMP%\xmldev_demo_svn\ 搭一个三方对
 start.bat                       # 然后在头部添加 wc 目录作为工作区
 ```
 
+创建 git 仓库的测试必须用强制删除的 `rmtree` 清理（见 `tests/test_git_helper.py` 里的 `_rmtree`）：git 的对象文件是只读的，Windows 上 `shutil.rmtree(..., ignore_errors=True)` 会静默地把整个仓库留在 `%TEMP%` 里。
+
 详见 [tests/TESTING.zh-CN.md](tests/TESTING.zh-CN.md)：每条测试数据预期结果、UI 操作步骤、SVN 冲突集成验证、常见问题。
 
 ---

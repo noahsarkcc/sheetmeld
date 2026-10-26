@@ -7,6 +7,7 @@ import os
 import sys
 import json
 import shutil
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -33,6 +34,24 @@ def _run_git(*args, cwd):
     if r.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} failed: {r.stderr.decode(errors='replace')}")
     return r.stdout.decode("utf-8", errors="replace").strip()
+
+
+def _rmtree(path):
+    """Remove a temp tree, including git's read-only object files.
+
+    ``shutil.rmtree(..., ignore_errors=True)`` silently leaves such trees
+    behind on Windows, so every test run would leak directories into %TEMP%.
+    """
+    def _force(func, p, _exc):
+        try:
+            os.chmod(p, stat.S_IWRITE)
+            func(p)
+        except OSError:
+            pass
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=_force)
+    else:
+        shutil.rmtree(path, onerror=_force)
 
 
 _ITEMS_XML = ('<?xml version="1.0"?>\n'
@@ -76,7 +95,7 @@ class TestVcsApi(unittest.TestCase):
         server._vcs_detect_cache.clear()
 
     def tearDown(self):
-        shutil.rmtree(self.tmpdir, ignore_errors=True)
+        _rmtree(self.tmpdir)
         server._vcs_detect_cache.clear()
 
     class _ConfigPatch:

@@ -365,6 +365,8 @@ tests\setup_demo_svn.bat        # Creates a three-way aligned demo repo at %TEMP
 start.bat                       # Then add the wc directory as a workspace from the header
 ```
 
+Tests that create git repositories must remove them with a force-`rmtree` (see `_rmtree` in `tests/test_git_helper.py`): git's object files are read-only, so `shutil.rmtree(..., ignore_errors=True)` silently leaves the whole repo behind in `%TEMP%` on Windows.
+
 Full walkthrough in [tests/TESTING.md](tests/TESTING.md): per-case expected results, manual UI steps, SVN conflict integration verification, and common issues.
 
 ---

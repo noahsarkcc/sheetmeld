@@ -32,6 +32,7 @@ Git 版本控制支持（对比功能）。
 - 新增 `tests/test_git_helper.py`（30 个用例）：仓库信息、修改/新增/删除/冲突文件、工作区为仓库子目录、中文文件名、二进制往返、版本历史、已删除目录下的文件、Windows 8.3 短路径与路径大小写、SHA 校验等
 - 新增 `tests/test_vcs_api.py`（14 个用例）：双 VCS 检测、VCS 切换持久化与非法请求、能力守卫、旧路由兼容、Git 模式下 diff/log、子目录工作区、`config.json` 手改热加载等
 - 发布流程（`release.yml`）的 Windows runner 现在也会运行 Git 与 VCS API 测试
+- Git 测试夹具会完整清理临时仓库（Windows 上 git 的只读对象文件会让 `rmtree` 静默失败，临时目录越积越多）
 - 全量测试 166 个用例（Python 154 + 前端 12）全部通过
 
 ## v1.5.2（2026-09-05）
