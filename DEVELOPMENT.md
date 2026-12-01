@@ -12,6 +12,7 @@
   - [xml_parser.py / xlsx_parser.py — workbook parsers](#xml_parserpy--xlsx_parserpy--workbook-parsers)
   - [xml_differ.py — semantic diff engine](#xml_differpy--semantic-diff-engine)
   - [xml_merger.py — three-way semantic merge engine](#xml_mergerpy--three-way-semantic-merge-engine)
+  - [xml_fingerprint.py — data fingerprint](#xml_fingerprintpy--data-fingerprint)
   - [vcs_common.py — shared utilities](#vcs_commonpy--shared-utilities)
   - [git_helper.py — Git integration](#git_helperpy--git-integration)
   - [svn_helper.py — SVN integration](#svn_helperpy--svn-integration)
@@ -33,6 +34,7 @@ sheetmeld/
 ├── xlsx_parser.py       # XLSX (Office Open XML) parser
 ├── xml_differ.py        # Semantic diff engine
 ├── xml_merger.py        # Three-way semantic merge engine (BASE/MINE/THEIRS)
+├── xml_fingerprint.py   # SpreadsheetML data fingerprint (sheet-data-v1), standard library only
 ├── vcs_common.py        # Shared utilities for SVN/Git (subprocess window hiding, encoding detection)
 ├── git_helper.py        # Git CLI integration
 ├── svn_helper.py        # SVN CLI integration
@@ -58,6 +60,7 @@ sheetmeld/
 │   ├── test_svn_update.py              # Real SVN integration (9 cases)
 │   ├── test_git_helper.py              # Git integration (30 cases)
 │   ├── test_vcs_api.py                 # VCS API integration (14 cases)
+│   ├── test_xml_fingerprint.py         # xml_fingerprint unit tests (64 cases)
 │   ├── test_frontend.js                # Rendering + localization (12 cases)
 │   └── data/                           # Three-way fixtures: base.xml / mine.xml / theirs.xml
 ├── README.md / README.zh-CN.md
@@ -162,6 +165,29 @@ Cell-level + row-level three-way merge over SpreadsheetML 2003 (`.xml`) workbook
 
 - **Atomic write**: the result is serialized to a temp file in the same directory, then swapped in with a single `os.replace()`. A mid-write failure (disk full, killed process) can no longer leave a truncated file or lose uncommitted local edits.
 - **Table extent maintenance** (`_update_table_extent`): if the `Table` declares `ss:ExpandedRowCount` / `ss:ExpandedColumnCount`, they are grown (never shrunk) to cover the real content extent before writing, so Excel does not refuse to open the merged file.
+
+### `xml_fingerprint.py` — data fingerprint
+
+`fingerprint_xml(xml_bytes) -> str` returns a SHA-256 over the *data* of a SpreadsheetML 2003 workbook. A designer who only changes fonts or fill colours and commits to SVN gets the same fingerprint; changing a value, a formula or a cell position changes it. The export back end and SheetMeld call this one function on the XML each of them holds, so the module depends on the standard library only and the back end can import the single file. Public surface: `FINGERPRINT_VERSION` (`"sheet-data-v1"`) and `fingerprint_xml`.
+
+**Algorithm `sheet-data-v1`** — the module docstring is the contract:
+
+- Walk `Workbook/Worksheet` in document order (namespace `urn:schemas-microsoft-com:office:spreadsheet`, matched by URI so prefixes may vary). Each sheet first emits `["s", name]` from `Worksheet/@ss:Name`, empty sheets included.
+- Walk `Table/Row/Cell` with 1-based coordinates. A row's column counter restarts at 1; `Row/@ss:Index` and `Cell/@ss:Index` set absolute positions; empty rows and cells still advance the position. After a horizontally merged cell the next implicit column is `column + 1 + ss:MergeAcross`; covered cells do not copy content.
+- A cell whose text is non-empty, or that carries `ss:Formula`, emits `["c", row, col, type, text, formula]`. `type` comes from the direct child `Data/@ss:Type`, `formula` from `Cell/@ss:Formula`, a missing attribute is `null`, and `text` is `"".join(data.itertext())` (empty without a `Data`). Whitespace, parsed line breaks and numeric text are kept verbatim; formula and cached value both count. Fonts, rich-text tags, styles, row heights / column widths, comments and view metadata never enter a record.
+- Serialize `[FINGERPRINT_VERSION, records]` with `json.dumps(..., ensure_ascii=False, separators=(",", ":"))`, encode as UTF-8 (no BOM, no newline) and return the lowercase SHA-256 hex digest.
+
+Any change to these rules invalidates every existing fingerprint and must bump `FINGERPRINT_VERSION`. The three reference fingerprints from the spec are pinned in `tests/test_xml_fingerprint.py` and must stay identical on both sides.
+
+**Input and errors**:
+
+- The function takes raw bytes (`bytes`, `bytearray` or `memoryview`) and hands them straight to `xml.etree.ElementTree`, which detects the encoding from the BOM and the XML declaration (UTF-8, UTF-16, ISO-8859-1, ...). Do **not** decode first: a `str` is rejected with `TypeError`, because decoded text bypasses the declared encoding and the two callers could end up on different paths.
+- Malformed XML, bytes that contradict the XML declaration, an unknown or unsupported encoding (GBK and other multi-byte encodings included) and a root that is not a SpreadsheetML `Workbook` raise `ValueError`. pyexpat reports unknown encodings as `LookupError` and multi-byte encodings as a bare `ValueError`; both are wrapped, with the parser error kept as `__cause__`.
+- `parse_workbook()` is not reused: it `.strip()`s text and drops cell types and formulas, so the fingerprint reads straight from the XML nodes.
+
+**Choices the contract leaves open**: a `Worksheet` without `ss:Name` is recorded as `null`; an `ss:Index` that is not a decimal integer >= 1, or an `ss:MergeAcross` that is not a decimal integer >= 0, is a format error (`ValueError` naming the sheet); several `Table`s under one `Worksheet` are processed in order, each numbered from row 1; `Row/@ss:Span` and `ss:MergeDown` are ignored, as in `parse_workbook()`; an empty `ss:Formula=""` attribute still counts as "has a formula".
+
+**Performance**: the whole document is parsed into an element tree first, like `parse_workbook()`. Measured on a development machine (Python 3.11), a 66 MB workbook with 1,000,000 cells took about 4.4 s (parse 2.6 s, walk 1.3 s, serialize 0.6 s) and peaked near 1.2 GB, i.e. 15–20× the file size. Typical config tables of a few MB finish well under a second.
 
 ### `vcs_common.py` — shared utilities
 
@@ -357,10 +383,13 @@ python tests\test_git_helper.py   # 30 cases
 # 8) VCS API integration (requires git)
 python tests\test_vcs_api.py      # 14 cases
 
-# 9) Frontend rendering and localization (requires Node.js 22+)
+# 9) Data fingerprint unit tests (no SVN or git required)
+python tests\test_xml_fingerprint.py # 64 cases
+
+# 10) Frontend rendering and localization (requires Node.js 22+)
 node --test tests/test_frontend.js # 12 cases
 
-# 10) Manual UI testing (requires the svn CLI)
+# 11) Manual UI testing (requires the svn CLI)
 tests\setup_demo_svn.bat        # Creates a three-way aligned demo repo at %TEMP%\xmldev_demo_svn\
 start.bat                       # Then add the wc directory as a workspace from the header
 ```

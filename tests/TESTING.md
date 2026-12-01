@@ -38,10 +38,11 @@ python tests\test_regressions.py
 python tests\test_svn_update.py
 python tests\test_git_helper.py
 python tests\test_vcs_api.py
+python tests\test_xml_fingerprint.py
 node --test tests/test_frontend.js
 ```
 
-The additional regressions cover XML encoding/structure, real SVN update behavior, Git integration (including workspaces that are repository subfolders and Windows 8.3 short paths), VCS API dispatch, and frontend escaping/row rendering. SVN integration tests create disposable local file:// repositories and require both `svn` and `svnadmin` on PATH; Git tests require `git` on PATH; frontend tests require Node.js 22+. The full local suite currently runs 166 tests.
+The additional regressions cover XML encoding/structure, real SVN update behavior, Git integration (including workspaces that are repository subfolders and Windows 8.3 short paths), VCS API dispatch, the `xml_fingerprint` data fingerprint (pure unit tests: the reference fingerprints, edits that must or must not change the fingerprint, the position algorithm, error handling), and frontend escaping/row rendering. SVN integration tests create disposable local file:// repositories and require both `svn` and `svnadmin` on PATH; Git tests require `git` on PATH; frontend tests require Node.js 22+. The full local suite currently runs 230 tests.
 
 Expected tail output:
 

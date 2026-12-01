@@ -4,6 +4,18 @@
 
 All notable changes to SheetMeld are documented here. Format roughly follows [Keep a Changelog](https://keepachangelog.com/).
 
+## Unreleased
+
+Data fingerprint for SpreadsheetML workbooks.
+
+**Internal / API**
+- New `xml_fingerprint.py`: `fingerprint_xml(xml_bytes)` returns a SHA-256 data fingerprint (algorithm `sheet-data-v1`) of an Excel 2003 XML file, computed from the sheet names and the position, type, text and formula of every non-empty cell. Style, font, rich-text tag, comment and other view-only edits keep the fingerprint; value, type, whitespace, formula and cell-position changes alter it.
+- The export back end and SheetMeld share this one function. The module uses only the standard library, takes raw bytes (UTF-8 / UTF-16 are detected by the XML parser), and raises `ValueError` for malformed XML, unsupported encodings and roots other than the SpreadsheetML `Workbook`.
+
+**Tests**
+- New `tests/test_xml_fingerprint.py` (64 cases): the three reference fingerprints, edits that must keep or change the fingerprint, the position algorithm (`ss:Index`, `ss:MergeAcross`, empty rows and cells), input validation, and a guard that the module imports only the standard library.
+- CI (`test.yml`) and the release workflow (`release.yml`) run the new suite; the full suite is now 230 cases (218 Python + 12 frontend).
+
 ## v1.6.0 (2026-10-26)
 
 Git version control support (comparison features).

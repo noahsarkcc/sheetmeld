@@ -12,6 +12,7 @@
   - [xml_parser.py / xlsx_parser.py — 工作簿解析器](#xml_parserpy--xlsx_parserpy--工作簿解析器)
   - [xml_differ.py — 语义 Diff 引擎](#xml_differpy--语义-diff-引擎)
   - [xml_merger.py — 三方语义合并引擎](#xml_mergerpy--三方语义合并引擎)
+  - [xml_fingerprint.py — 数据指纹](#xml_fingerprintpy--数据指纹)
   - [vcs_common.py — 共用工具](#vcs_commonpy--共用工具)
   - [git_helper.py — Git 集成](#git_helperpy--git-集成)
   - [svn_helper.py — SVN 集成](#svn_helperpy--svn-集成)
@@ -33,6 +34,7 @@ sheetmeld/
 ├── xlsx_parser.py       # XLSX (Office Open XML) 解析器
 ├── xml_differ.py        # 语义 Diff 引擎
 ├── xml_merger.py        # 三方语义合并引擎（BASE/MINE/THEIRS）
+├── xml_fingerprint.py   # SpreadsheetML 数据指纹（sheet-data-v1），仅依赖标准库
 ├── vcs_common.py        # SVN/Git 共用工具（子进程窗口隐藏、编码检测）
 ├── git_helper.py        # Git CLI 集成
 ├── svn_helper.py        # SVN CLI 集成
@@ -58,6 +60,7 @@ sheetmeld/
 │   ├── test_svn_update.py              # 真实 SVN 集成（9 用例）
 │   ├── test_git_helper.py              # Git 集成（30 用例）
 │   ├── test_vcs_api.py                 # VCS API 集成（14 用例）
+│   ├── test_xml_fingerprint.py         # xml_fingerprint 单元测试（64 用例）
 │   ├── test_frontend.js                # 渲染与语言（12 用例）
 │   └── data/                           # 三方测试数据：base.xml / mine.xml / theirs.xml
 ├── README.md / README.zh-CN.md
@@ -162,6 +165,29 @@ sheetmeld/
 
 - **原子写入**：先写同目录临时文件，再 `os.replace()` 一次性替换目标文件。中途失败（磁盘满、进程被杀）不会留下半截文件，本地未提交修改不会丢失。
 - **行列数声明维护**（`_update_table_extent`）：若 `Table` 带 `ss:ExpandedRowCount` / `ss:ExpandedColumnCount`，写回前按实际内容范围增长（只增不减），避免 Excel 因实际行列数超出声明值而拒绝打开文件。
+
+### `xml_fingerprint.py` — 数据指纹
+
+`fingerprint_xml(xml_bytes) -> str` 对 SpreadsheetML 2003 工作簿的**数据**计算 SHA-256。策划只改字体、底色再提交 SVN，指纹不变；改配置值、公式或单元格位置，指纹变化。导表后台和 SheetMeld 对各自拿到的 XML 调用同一个函数，因此本模块只依赖标准库，导表后台可以单独引入这一个文件。对外接口只有 `FINGERPRINT_VERSION`（`"sheet-data-v1"`）和 `fingerprint_xml`。
+
+**算法 `sheet-data-v1`**（模块文档字符串即合同）：
+
+- 按文档顺序遍历 `Workbook/Worksheet`（命名空间 `urn:schemas-microsoft-com:office:spreadsheet`，按 URI 匹配，前缀可变）。每张表先产生记录 `["s", 页签名]`（取 `Worksheet/@ss:Name`），空页签也产生。
+- 遍历 `Table/Row/Cell`，行列从 1 起算：每行的列号重新起算；`Row/@ss:Index` 与 `Cell/@ss:Index` 给出绝对位置；空行、空格子同样推进位置。横向合并后，下一个隐式列号是「当前列号 + 1 + `ss:MergeAcross`」，被覆盖的格子不复制内容。
+- 文本非空、或带 `ss:Formula` 的格子产生记录 `["c", 行, 列, 类型, 文本, 公式]`。类型取直接子节点 `Data/@ss:Type`，公式取 `Cell/@ss:Formula`，属性缺失记为 `null`，文本是 `"".join(data.itertext())`（没有 `Data` 时为空串）。空格、解析后的换行和数值原文原样保留，公式与缓存值都计入。字体、富文本标签、样式、行高列宽、批注和视图元数据不进入记录。
+- 把 `[FINGERPRINT_VERSION, records]` 用 `json.dumps(..., ensure_ascii=False, separators=(",", ":"))` 序列化，按 UTF-8 编码（不加 BOM 和换行），返回小写十六进制 SHA-256。
+
+这些规则任何改动都会让既有指纹全部失效，必须同时升级 `FINGERPRINT_VERSION`。规范给出的三条基准指纹固定在 `tests/test_xml_fingerprint.py` 中，两个调用方必须保持一致。
+
+**输入与错误**：
+
+- 函数接收原始字节（`bytes`、`bytearray` 或 `memoryview`），直接交给 `xml.etree.ElementTree`，由它按 BOM 和 XML 声明识别编码（UTF-8、UTF-16、ISO-8859-1 等）。**不要先解码**：传入 `str` 会抛 `TypeError`，因为解码后的文本会绕过声明的编码，两个调用方可能走上不同的路径。
+- XML 格式错误、实际字节与 XML 声明矛盾、编码未知或不支持（包括 GBK 等多字节编码），以及根节点不是 SpreadsheetML 的 `Workbook`，都抛 `ValueError`。pyexpat 对未知编码抛 `LookupError`，对多字节编码抛裸 `ValueError`，二者都会被包装，解析器的原始错误保留在 `__cause__` 里。
+- 不复用 `parse_workbook()`：它会对文本 `.strip()`，并丢失单元格类型和公式，所以指纹直接从 XML 节点读取。
+
+**合同没有规定的取舍**：`Worksheet` 缺少 `ss:Name` 时记为 `null`；`ss:Index` 不是 >= 1 的十进制整数、或 `ss:MergeAcross` 不是 >= 0 的十进制整数，视为格式错误（`ValueError`，消息里带页签名）；同一个 `Worksheet` 下有多个 `Table` 时依次处理，各自从第 1 行起算；`Row/@ss:Span` 和 `ss:MergeDown` 与 `parse_workbook()` 一样不处理；`ss:Formula=""` 这种空属性仍算「带公式」。
+
+**性能**：和 `parse_workbook()` 一样，先把整份文档解析成元素树。在开发机（Python 3.11）上实测，100 万格、66 MB 的工作簿约需 4.4 秒（解析 2.6 秒、遍历 1.3 秒、序列化 0.6 秒），内存峰值接近 1.2 GB，约为文件大小的 15~20 倍；几 MB 的常规配表远低于 1 秒。
 
 ### `vcs_common.py` — 共用工具
 
@@ -357,10 +383,13 @@ python tests\test_git_helper.py   # 30 用例
 # 8) VCS API 集成（需要 git）
 python tests\test_vcs_api.py      # 14 用例
 
-# 9) 前端渲染和语言（需要 Node.js 22+）
+# 9) 数据指纹单元测试（无需 SVN / git）
+python tests\test_xml_fingerprint.py # 64 用例
+
+# 10) 前端渲染和语言（需要 Node.js 22+）
 node --test tests/test_frontend.js # 12 用例
 
-# 10) 手工 UI 测试（需要 svn CLI）
+# 11) 手工 UI 测试（需要 svn CLI）
 tests\setup_demo_svn.bat        # 在 %TEMP%\xmldev_demo_svn\ 搭一个三方对齐的演示仓库
 start.bat                       # 然后在头部添加 wc 目录作为工作区
 ```

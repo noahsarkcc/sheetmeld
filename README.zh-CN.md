@@ -199,6 +199,7 @@ python tests\test_regressions.py
 python tests\test_svn_update.py
 python tests\test_git_helper.py
 python tests\test_vcs_api.py
+python tests\test_xml_fingerprint.py
 node --test tests/test_frontend.js
 ```
 
@@ -212,9 +213,10 @@ node --test tests/test_frontend.js
 - `test_svn_update.py`：9 个真实 SVN 集成用例，仅使用临时本地仓库
 - `test_git_helper.py`：30 个 Git 集成用例，仅使用临时本地仓库，覆盖修改/新增/删除/冲突文件、工作区为仓库子目录、版本历史和 Windows 短路径
 - `test_vcs_api.py`：14 个 VCS 分发 API 用例，覆盖 SVN/Git 检测与切换、能力守卫、旧路由和子目录工作区
+- `test_xml_fingerprint.py`：64 个数据指纹用例，覆盖规范给出的三条基准指纹、应保持/应改变指纹的各类改动（样式、批注、富文本、编码、坐标、类型、公式、页签）、坐标算法和错误处理
 - `test_frontend.js`：12 个渲染与语言用例，覆盖转义、行位移及工作表提示中英文切换
 
-完整套件共 **166 个用例**。SVN 集成测试需要 PATH 中有 `svn` 和 `svnadmin`，Git 测试需要 `git`，缺失时都会明确跳过；前端测试需要 Node.js 22+。这些是测试工具，运行打包后的应用不需要安装它们。
+完整套件共 **230 个用例**。SVN 集成测试需要 PATH 中有 `svn` 和 `svnadmin`，Git 测试需要 `git`，缺失时都会明确跳过；前端测试需要 Node.js 22+。这些是测试工具，运行打包后的应用不需要安装它们。
 
 完整的手工测试流程见 [tests/TESTING.zh-CN.md](tests/TESTING.zh-CN.md)。
 

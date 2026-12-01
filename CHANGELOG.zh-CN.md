@@ -4,6 +4,18 @@
 
 SheetMeld 的所有重要变更都记录在这里，格式大致遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/) 风格。
 
+## 未发布
+
+SpreadsheetML 工作簿的数据指纹。
+
+**内部 / API**
+- 新增 `xml_fingerprint.py`：`fingerprint_xml(xml_bytes)` 返回 Excel 2003 XML 的 SHA-256 数据指纹（算法 `sheet-data-v1`），由页签名以及每个非空单元格的位置、类型、文本、公式计算得出。只改样式、字体、富文本标签、批注等视图类内容时指纹不变；配置值、类型、首尾空格、公式或单元格位置变化时指纹随之变化。
+- 导表后台和 SheetMeld 共用这一个函数。模块只依赖标准库，接收原始字节（UTF-8 / UTF-16 由 XML 解析器识别），XML 格式错误、编码不支持或根节点不是 SpreadsheetML 的 `Workbook` 时抛出 `ValueError`。
+
+**测试**
+- 新增 `tests/test_xml_fingerprint.py`（64 个用例）：规范给出的三条基准指纹、应保持 / 应改变指纹的各类改动、坐标算法（`ss:Index`、`ss:MergeAcross`、空行与空格子）、输入校验，以及模块只依赖标准库的约束检查。
+- CI（`test.yml`）和发布流程（`release.yml`）都会运行新增测试；全量测试现为 230 个用例（Python 218 + 前端 12）。
+
 ## v1.6.0（2026-10-26）
 
 Git 版本控制支持（对比功能）。

@@ -64,5 +64,8 @@ jobs:
       - name: Run VCS API integration tests
         run: python tests/test_vcs_api.py
 
+      - name: Run xml_fingerprint unit tests
+        run: python tests/test_xml_fingerprint.py
+
       - name: Run frontend regressions
         run: node --test tests/test_frontend.js
