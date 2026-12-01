@@ -118,6 +118,23 @@ function revLabel(entry) {
   return `r${r}`;
 }
 
+// ── Data fingerprint helpers ──
+
+// Whether a diff summary stands for a real data change. The server decides
+// with the data fingerprint (summary.data_changed); a summary without that
+// verdict (added/deleted files) falls back to the row/cell counts.
+function summaryHasData(s) {
+  if (!s) return false;
+  if (typeof s.data_changed === "boolean") return s.data_changed;
+  return (s.total_modified_cells || 0) + (s.total_added_rows || 0) + (s.total_removed_rows || 0) > 0;
+}
+
+// ` title="..."` attribute showing both fingerprints of a diff, or "".
+function fingerprintTitleAttr(fp) {
+  if (!fp || !fp.old || !fp.new) return "";
+  return ` title="${escHtml(`${fp.version}: ${fp.old.slice(0, 12)} \u2192 ${fp.new.slice(0, 12)}`)}"`;
+}
+
 // ── Init ──
 
 async function init() {
@@ -1381,8 +1398,12 @@ function renderDiffView(container) {
     const total = summary.total_added_rows + summary.total_removed_rows + summary.total_modified_cells;
     html += `<span class="stat-total">${t('diff.totalChanges', total)}</span>`;
     html += `</span>`;
+  } else if (summary.data_changed) {
+    // No cell shows a difference, but the data fingerprint moved: whitespace,
+    // cell type, formula or sheet changes that the text-only cell diff hides.
+    html += `<span class="no-changes fingerprint-changed"${fingerprintTitleAttr(diff.data_fingerprint)}>${t('diff.fingerprintOnly')}</span>`;
   } else {
-    html += `<span class="no-changes">${t('diff.metaOnly')}</span>`;
+    html += `<span class="no-changes"${fingerprintTitleAttr(diff.data_fingerprint)}>${t('diff.metaOnly')}</span>`;
   }
   html += `</div>`;
 
@@ -1871,10 +1892,7 @@ function renderOverviewView(container) {
 
   let files = ov.files || [];
   if (state.overviewFilter === "data-only") {
-    files = files.filter(f => {
-      const s = f.summary || {};
-      return (s.total_modified_cells || 0) + (s.total_added_rows || 0) + (s.total_removed_rows || 0) > 0;
-    });
+    files = files.filter(f => summaryHasData(f.summary));
   }
 
   let html = `<div class="overview-summary">`;
@@ -1908,7 +1926,10 @@ function renderOverviewView(container) {
     } else if (f.status === "error") {
       changeSummary = `<span class="ov-badge err">${t('overview.error', escHtml(f.error || ""))}</span>`;
     } else if (!s.has_changes) {
-      changeSummary = `<span class="ov-badge meta">${t('overview.metaOnly')}</span>`;
+      const fpAttr = fingerprintTitleAttr(f.diff && f.diff.data_fingerprint);
+      changeSummary = s.data_changed
+        ? `<span class="ov-badge fingerprint"${fpAttr}>${t('overview.fingerprintOnly')}</span>`
+        : `<span class="ov-badge meta"${fpAttr}>${t('overview.metaOnly')}</span>`;
     } else {
       const parts = [];
       if (s.total_added_rows > 0) parts.push(`<span class="ov-badge add">+${s.total_added_rows}</span>`);

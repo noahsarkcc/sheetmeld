@@ -59,9 +59,9 @@ sheetmeld/
 │   ├── test_regressions.py             # XML/API regressions (10 cases)
 │   ├── test_svn_update.py              # Real SVN integration (9 cases)
 │   ├── test_git_helper.py              # Git integration (30 cases)
-│   ├── test_vcs_api.py                 # VCS API integration (14 cases)
+│   ├── test_vcs_api.py                 # VCS API integration (27 cases)
 │   ├── test_xml_fingerprint.py         # xml_fingerprint unit tests (64 cases)
-│   ├── test_frontend.js                # Rendering + localization (12 cases)
+│   ├── test_frontend.js                # Rendering + localization (16 cases)
 │   └── data/                           # Three-way fixtures: base.xml / mine.xml / theirs.xml
 ├── README.md / README.zh-CN.md
 └── DEVELOPMENT.md / DEVELOPMENT.zh-CN.md
@@ -189,6 +189,13 @@ Any change to these rules invalidates every existing fingerprint and must bump `
 
 **Performance**: the whole document is parsed into an element tree first, like `parse_workbook()`. Measured on a development machine (Python 3.11), a 66 MB workbook with 1,000,000 cells took about 4.4 s (parse 2.6 s, walk 1.3 s, serialize 0.6 s) and peaked near 1.2 GB, i.e. 15–20× the file size. Typical config tables of a few MB finish well under a second.
 
+**Where SheetMeld uses it**: the verdict "did the data of this file change?" is `fingerprint_xml(old) != fingerprint_xml(new)`, decided in `server.py` by `_data_change()` on the raw bytes of both sides (`vcs.get_base_content_raw()` / `get_file_at_revision_raw()` / `_read_bytes()`; raw bytes matter because the function must see the declared encoding). When either side has no fingerprint — `.xlsx` / `.xls`, XML that is not SpreadsheetML, malformed or unreadable content — the previous rule applies unchanged: the cell diff from `diff_workbooks` found modified cells or added / removed rows.
+
+- `/api/vcs/modified-classify` (orange vs gray dot): `data` exactly when the fingerprints differ.
+- `/api/diff/{local,revisions,overview}`: every result carries `summary.data_changed` (bool); when both sides have a fingerprint it also carries `data_fingerprint: {version, old, new}`. `summary.has_changes` keeps its meaning "the cell diff found something", so `has_changes: false` with `data_changed: true` is a **fingerprint-only change**: trailing whitespace, a cell type (Number → String), a formula, or the sheet list / order, none of which `parse_workbook()` can see. Comments are ignored by both sides, so a comment-only edit is metadata.
+- `/api/diff/overview` counts `has_data_changes` from `data_changed`, so the badge, the "N files with data changes" line and the "data changes only" filter agree with the dots.
+- Not touched: `/api/diff/batch` (bulk viewer, no verdict) and the semantic merge flow, which still works on `parse_workbook()`.
+
 ### `vcs_common.py` — shared utilities
 
 Low-level helpers extracted from `svn_helper` for reuse by both VCS backends:
@@ -249,13 +256,13 @@ Update check / download / self-replace, implemented with the standard library on
 | POST, GET | `/api/pick-dir`, `/api/browse-dir?path=` | Directory chooser (native tkinter; falls back to a built-in browser) |
 | GET | `/api/file-mtime?file=` | Last modified time (for auto-refresh) |
 | GET | `/api/files` | List workspace files (XML + XLSX), skipping `.git` / `.svn` dirs |
-| GET | `/api/vcs/modified[-classify]` | Locally modified files; `classify` splits `data` vs `meta` (legacy `/api/svn/modified` compatible) |
+| GET | `/api/vcs/modified[-classify]` | Locally modified files; `classify` splits `data` vs `meta` by the data fingerprint, falling back to the cell diff (legacy `/api/svn/modified` compatible) |
 | GET | `/api/vcs/log`, `/api/vcs/dir-log`, `/api/vcs/changed-files` | Revision history; Git returns SHA labels (legacy routes compatible) |
 | GET | `/api/svn/remote-revision` | Remote HEAD vs local BASE (**SVN only**; Git mode returns 400 + `vcs_unsupported`) |
 | POST | `/api/svn/update` | Smart SVN update (**SVN only**; Git mode returns 400) |
 | GET  | `/api/svn/conflicted` | SVN conflict file list (**SVN only**) |
 | GET | `/api/parse?file=` | Parse a file (auto-detects XML/XLSX) |
-| POST | `/api/diff/{local,revisions,overview,batch}` | Diff endpoints (auto-dispatch to active VCS for BASE/revision content) |
+| POST | `/api/diff/{local,revisions,overview,batch}` | Diff endpoints (auto-dispatch to active VCS for BASE/revision content); `local` / `revisions` / `overview` results carry `summary.data_changed` and, when available, `data_fingerprint` |
 | POST | `/api/merge/preview` | Three-way merge preview (**SVN only**, `.xml` only) |
 | POST | `/api/merge/apply` | Apply resolutions and write back (**SVN only**) |
 | POST | `/api/merge/svn-mark-resolved` | Invoke `svn resolve --accept working` (**SVN only**) |
@@ -298,7 +305,8 @@ Every endpoint accepting a `file` parameter goes through `_safe_workspace_path`:
 
 **Other UI details**:
 
-- Modified-file dot indicators (orange = real data change, gray = meta only, green = added, red = removed) classified periodically via `/api/svn/modified-classify`
+- Modified-file dot indicators (orange = real data change, gray = meta only, green = added, red = removed) classified periodically via `/api/svn/modified-classify`; "data change" means the data fingerprint differs
+- When a diff has no cell-level differences, the notice tells the two cases apart: orange "no cell-level differences, but the data fingerprint changed" (the tooltip shows `sheet-data-v1: <old 12 hex> → <new 12 hex>`) versus the gray "no data changes (metadata only)". The version overview shows the same split as `Fingerprint changed` / `Metadata only` badges (`summaryHasData()` in `app.js` is the single place that reads the verdict, with a cell-count fallback for payloads without `data_changed`)
 - Floating horizontal scroll hints `← N changes on the left` / `N changes on the right →` for wide tables; click to scroll to the nearest changed column
 - Overview pane height adapts to the viewport (200–600 px clamp) to keep the horizontal scrollbar visible; expand / collapse uses local DOM updates to preserve scroll position
 - Revision compare defaults to the two most recent SVN revisions; degraded UI for files with 0 or 1 revisions
@@ -381,13 +389,13 @@ python tests\test_svn_update.py   # 9 cases
 python tests\test_git_helper.py   # 30 cases
 
 # 8) VCS API integration (requires git)
-python tests\test_vcs_api.py      # 14 cases
+python tests\test_vcs_api.py      # 27 cases
 
 # 9) Data fingerprint unit tests (no SVN or git required)
 python tests\test_xml_fingerprint.py # 64 cases
 
 # 10) Frontend rendering and localization (requires Node.js 22+)
-node --test tests/test_frontend.js # 12 cases
+node --test tests/test_frontend.js # 16 cases
 
 # 11) Manual UI testing (requires the svn CLI)
 tests\setup_demo_svn.bat        # Creates a three-way aligned demo repo at %TEMP%\xmldev_demo_svn\

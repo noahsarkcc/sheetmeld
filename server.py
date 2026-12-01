@@ -19,6 +19,7 @@ from flask import Flask, request, jsonify, send_from_directory
 import xml_parser
 import xlsx_parser
 import xml_differ
+import xml_fingerprint
 import xml_merger
 import svn_helper
 import git_helper
@@ -82,6 +83,72 @@ def _read_bytes(path: str):
             return f.read()
     except OSError:
         return None
+
+
+def _data_fingerprint(content, filename: str):
+    """sheet-data-v1 fingerprint of one file's raw bytes, or None.
+
+    None means "no fingerprint for this file": the content is missing, the file
+    is a binary .xlsx/.xls, or it is XML that is not a SpreadsheetML 2003
+    workbook (including malformed XML and str content, which the fingerprint
+    refuses to guess an encoding for). Callers then fall back to the parsed
+    cell diff, which is how every "did the data change" decision worked before
+    the fingerprint was wired in.
+    """
+    if content is None or _is_excel_binary(filename):
+        return None
+    try:
+        return xml_fingerprint.fingerprint_xml(content)
+    except (TypeError, ValueError):
+        return None
+
+
+def _data_change(old_content, new_content, filename: str):
+    """Compare the data fingerprints of two versions of one file.
+
+    Returns ``{"version", "old", "new", "changed"}``, or None when either side
+    has no fingerprint (see ``_data_fingerprint``).
+    """
+    old_fp = _data_fingerprint(old_content, filename)
+    new_fp = _data_fingerprint(new_content, filename)
+    if old_fp is None or new_fp is None:
+        return None
+    return {"version": xml_fingerprint.FINGERPRINT_VERSION,
+            "old": old_fp, "new": new_fp, "changed": old_fp != new_fp}
+
+
+def _cell_diff_has_data(summary: dict) -> bool:
+    """Whether a parsed cell diff shows rows or cells that really changed."""
+    return (summary.get("total_modified_cells", 0)
+            + summary.get("total_added_rows", 0)
+            + summary.get("total_removed_rows", 0)) > 0
+
+
+def _summary_has_data(summary: dict) -> bool:
+    """Whether one diff summary stands for a real data change."""
+    if "data_changed" in summary:
+        return bool(summary["data_changed"])
+    return _cell_diff_has_data(summary)
+
+
+def _attach_data_change(diff: dict, old_content, new_content, filename: str) -> bool:
+    """Record on a diff result whether the sheet data changed; return it.
+
+    The data fingerprint decides, so SheetMeld and the export back end agree on
+    what counts as a data change: font, fill, comment and other view-only edits
+    leave it alone, while whitespace, cell type, formula and empty-sheet
+    changes (which the stripped, text-only cell diff cannot show) move it.
+    ``summary.data_changed`` carries the verdict and ``data_fingerprint`` the
+    two fingerprints. Without a fingerprint the cell diff decides, as before.
+    """
+    summary = diff["summary"]
+    change = _data_change(old_content, new_content, filename)
+    if change is None:
+        summary["data_changed"] = _cell_diff_has_data(summary)
+    else:
+        summary["data_changed"] = change["changed"]
+        diff["data_fingerprint"] = {k: change[k] for k in ("version", "old", "new")}
+    return summary["data_changed"]
 
 
 # SVN conflict markers as written by `svn update --accept postpone`. Detecting
@@ -804,7 +871,13 @@ def api_vcs_modified():
 @app.route("/api/vcs/modified-classify")
 @app.route("/api/svn/modified-classify")
 def api_vcs_modified_classify():
-    """Classify modified files: 'data' (substantive cell changes) or 'meta' (format/structure only)."""
+    """Classify modified files: 'data' (the sheet data changed) or 'meta' (format/structure only).
+
+    SpreadsheetML files are decided by comparing the data fingerprint of BASE
+    and the working copy, the same verdict the export back end reaches, and
+    skip the cell diff altogether. Files without a fingerprint (.xlsx, other
+    XML) are still decided by the parsed cell diff.
+    """
     vcs = _vcs()
     if not vcs.is_available():
         return jsonify({"error": "VCS not available"}), 503
@@ -822,13 +895,14 @@ def api_vcs_modified_classify():
             if base is None:
                 result[fname] = "data"
                 continue
+            change = _data_change(base, _read_bytes(item["path"]), fname)
+            if change is not None:
+                result[fname] = "data" if change["changed"] else "meta"
+                continue
             old_data = _parse_content(base, fname, header_row=hr)
             new_data = _parse_file(item["path"], header_row=hr)
             diff = xml_differ.diff_workbooks(old_data, new_data)
-            s = diff.get("summary", {})
-            has_data = (s.get("total_modified_cells", 0) +
-                        s.get("total_added_rows", 0) +
-                        s.get("total_removed_rows", 0)) > 0
+            has_data = _cell_diff_has_data(diff.get("summary", {}))
             result[fname] = "data" if has_data else "meta"
         except Exception:
             result[fname] = "data"
@@ -904,6 +978,7 @@ def api_diff_local():
         old_data = _parse_content(base_content, filename, header_row=hr)
         new_data = _parse_file(fpath, header_row=hr)
         diff = xml_differ.diff_workbooks(old_data, new_data, id_column=body.get("id_column"))
+        _attach_data_change(diff, base_content, _read_bytes(fpath), filename)
         diff["old_label"] = vcs.BASE_LABEL
         diff["new_label"] = "\u5de5\u4f5c\u526f\u672c"
         diff["file"] = filename
@@ -947,6 +1022,7 @@ def api_diff_revisions():
         if not os.path.exists(fpath):
             return jsonify({"error": f"File not found: {filename}"}), 404
         new_data = _parse_file(fpath, header_row=hr)
+        new_content = _read_bytes(fpath)
         new_label = "\u5de5\u4f5c\u526f\u672c"
     else:
         parsed_new = vcs.parse_revision(rev_new)
@@ -959,6 +1035,7 @@ def api_diff_revisions():
     try:
         old_data = _parse_content(old_content, filename, header_row=hr)
         diff = xml_differ.diff_workbooks(old_data, new_data, id_column=body.get("id_column"))
+        _attach_data_change(diff, old_content, new_content, filename)
         diff["old_label"] = old_label
         diff["new_label"] = new_label
         diff["file"] = filename
@@ -1061,6 +1138,7 @@ def api_diff_overview():
             old_data = _parse_content(old_content, fname, header_row=hr)
             new_data = _parse_content(new_content, fname, header_row=hr)
             diff = xml_differ.diff_workbooks(old_data, new_data)
+            _attach_data_change(diff, old_content, new_content, fname)
             results.append({
                 "file": fname, "status": item["status"],
                 "summary": diff["summary"], "diff": diff,
@@ -1069,10 +1147,7 @@ def api_diff_overview():
             results.append({"file": fname, "status": "error", "error": str(e)})
 
     has_data_changes = sum(1 for r in results
-                          if r.get("summary", {}).get("has_changes", False)
-                          and r.get("summary", {}).get("total_modified_cells", 0) +
-                              r.get("summary", {}).get("total_added_rows", 0) +
-                              r.get("summary", {}).get("total_removed_rows", 0) > 0)
+                          if _summary_has_data(r.get("summary", {})))
 
     return jsonify({
         "files": results,

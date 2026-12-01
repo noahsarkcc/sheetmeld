@@ -169,6 +169,7 @@ const I18N_MESSAGES = {
     'diff.unitCells': '格',
     'diff.totalChanges': '{0} 处变更',
     'diff.metaOnly': '无数据变更（仅元数据差异）',
+    'diff.fingerprintOnly': '逐格对比无差异，但数据指纹已变化（空白、类型、公式或工作表）',
     'diff.sheetNoData': '该 Sheet 无数据',
     'diff.sheetNoChanges': '该 Sheet 无变更',
     'diff.browseTime': '浏览模式 · 解析耗时 {0}ms',
@@ -185,6 +186,7 @@ const I18N_MESSAGES = {
     'overview.added': '新增',
     'overview.error': '错误: {0}',
     'overview.metaOnly': '仅元数据',
+    'overview.fingerprintOnly': '数据指纹变化',
 
     'update.available': '有 {0} 个新版本可用 (r{1} → r{2})',
     'update.btn': '更新',
@@ -459,6 +461,7 @@ const I18N_MESSAGES = {
     'diff.unitCells': 'cells',
     'diff.totalChanges': '{0} change(s)',
     'diff.metaOnly': 'No data changes (metadata only)',
+    'diff.fingerprintOnly': 'No cell-level differences, but the data fingerprint changed (whitespace, type, formula or sheet)',
     'diff.sheetNoData': 'This sheet has no data',
     'diff.sheetNoChanges': 'This sheet has no changes',
     'diff.browseTime': 'Browse mode · parsed in {0}ms',
@@ -475,6 +478,7 @@ const I18N_MESSAGES = {
     'overview.added': 'Added',
     'overview.error': 'Error: {0}',
     'overview.metaOnly': 'Metadata only',
+    'overview.fingerprintOnly': 'Fingerprint changed',
 
     'update.available': '{0} new revision(s) available (r{1} → r{2})',
     'update.btn': 'Update',

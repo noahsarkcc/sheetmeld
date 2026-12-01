@@ -59,9 +59,9 @@ sheetmeld/
 │   ├── test_regressions.py             # XML/API 回归（10 用例）
 │   ├── test_svn_update.py              # 真实 SVN 集成（9 用例）
 │   ├── test_git_helper.py              # Git 集成（30 用例）
-│   ├── test_vcs_api.py                 # VCS API 集成（14 用例）
+│   ├── test_vcs_api.py                 # VCS API 集成（27 用例）
 │   ├── test_xml_fingerprint.py         # xml_fingerprint 单元测试（64 用例）
-│   ├── test_frontend.js                # 渲染与语言（12 用例）
+│   ├── test_frontend.js                # 渲染与语言（16 用例）
 │   └── data/                           # 三方测试数据：base.xml / mine.xml / theirs.xml
 ├── README.md / README.zh-CN.md
 └── DEVELOPMENT.md / DEVELOPMENT.zh-CN.md
@@ -189,6 +189,13 @@ sheetmeld/
 
 **性能**：和 `parse_workbook()` 一样，先把整份文档解析成元素树。在开发机（Python 3.11）上实测，100 万格、66 MB 的工作簿约需 4.4 秒（解析 2.6 秒、遍历 1.3 秒、序列化 0.6 秒），内存峰值接近 1.2 GB，约为文件大小的 15~20 倍；几 MB 的常规配表远低于 1 秒。
 
+**SheetMeld 在哪里使用它**：「这个文件的数据有没有变」的判定就是 `fingerprint_xml(旧) != fingerprint_xml(新)`，由 `server.py` 的 `_data_change()` 对两侧的原始字节计算（来自 `vcs.get_base_content_raw()` / `get_file_at_revision_raw()` / `_read_bytes()`；必须用原始字节，因为函数要读到文件声明的编码）。只要任意一侧没有指纹——`.xlsx` / `.xls`、不是 SpreadsheetML 的 XML、格式损坏或读不到内容——就沿用原规则：`diff_workbooks` 的逐格对比发现了修改格或新增 / 删除行。
+
+- `/api/vcs/modified-classify`（橙点 / 灰点）：指纹不同才算 `data`。
+- `/api/diff/{local,revisions,overview}`：每条结果都带 `summary.data_changed`（布尔）；两侧都有指纹时还带 `data_fingerprint: {version, old, new}`。`summary.has_changes` 的含义不变，仍是「逐格对比发现了差异」，所以 `has_changes: false` 且 `data_changed: true` 就是**仅指纹变化**：行尾空白、单元格类型（Number → String）、公式、工作表增减或顺序——这些 `parse_workbook()` 都看不到。批注两边都忽略，因此只改批注属于元数据。
+- `/api/diff/overview` 的 `has_data_changes` 按 `data_changed` 统计，所以徽标、「共 N 个文件有数据变更」和「仅数据变更」过滤器与圆点保持一致。
+- 未改动：`/api/diff/batch`（批量查看，不做判定）和语义合并流程（仍基于 `parse_workbook()`）。
+
 ### `vcs_common.py` — 共用工具
 
 从 `svn_helper` 提取的、SVN 和 Git 后端共用的底层工具：
@@ -249,13 +256,13 @@ sheetmeld/
 | POST, GET | `/api/pick-dir`, `/api/browse-dir?path=` | 目录选择（原生 tkinter，fallback 到自制浏览器） |
 | GET | `/api/file-mtime?file=` | 文件最后修改时间（自动刷新用） |
 | GET | `/api/files` | 列出工作区文件（XML + XLSX），自动跳过 `.git` / `.svn` 目录 |
-| GET | `/api/vcs/modified[-classify]` | 本地修改文件；`classify` 区分 `data` vs `meta`（旧 `/api/svn/modified` 兼容） |
+| GET | `/api/vcs/modified[-classify]` | 本地修改文件；`classify` 按数据指纹区分 `data` vs `meta`，无指纹时回退逐格对比（旧 `/api/svn/modified` 兼容） |
 | GET | `/api/vcs/log`, `/api/vcs/dir-log`, `/api/vcs/changed-files` | 版本历史；Git 返回 SHA 标签（旧路由兼容） |
 | GET | `/api/svn/remote-revision` | 远程 HEAD vs 本地 BASE（**仅 SVN**，Git 模式返回 400 + `vcs_unsupported`） |
 | POST | `/api/svn/update` | 智能 SVN 更新（**仅 SVN**，Git 模式返回 400） |
 | GET  | `/api/svn/conflicted` | SVN 冲突文件列表（**仅 SVN**） |
 | GET | `/api/parse?file=` | 解析文件（自动识别 XML/XLSX） |
-| POST | `/api/diff/{local,revisions,overview,batch}` | Diff 接口（自动使用当前活跃 VCS 获取 BASE/版本内容） |
+| POST | `/api/diff/{local,revisions,overview,batch}` | Diff 接口（自动使用当前活跃 VCS 获取 BASE/版本内容）；`local` / `revisions` / `overview` 的结果带 `summary.data_changed`，并在可用时带 `data_fingerprint` |
 | POST | `/api/merge/preview` | 三方合并预览（**仅 SVN**，仅 .xml） |
 | POST | `/api/merge/apply` | 应用合并决议并写回（**仅 SVN**） |
 | POST | `/api/merge/svn-mark-resolved` | 调用 `svn resolve --accept working`（**仅 SVN**） |
@@ -298,7 +305,8 @@ sheetmeld/
 
 **其它细节**：
 
-- 修改文件圆点指示器（橙 = 实质数据变更、灰 = 仅元数据、绿 = 新增、红 = 删除）通过 `/api/svn/modified-classify` 周期性分类
+- 修改文件圆点指示器（橙 = 实质数据变更、灰 = 仅元数据、绿 = 新增、红 = 删除）通过 `/api/svn/modified-classify` 周期性分类；「实质数据变更」指数据指纹不同
+- 逐格对比没有差异时，提示会区分两种情况：橙色「逐格对比无差异，但数据指纹已变化」（悬停显示 `sheet-data-v1: <旧 12 位> → <新 12 位>`）与灰色「无数据变更（仅元数据差异）」。版本总览用「数据指纹变化」/「仅元数据」徽标呈现同样的区分（`app.js` 的 `summaryHasData()` 是读取判定的唯一入口，对不带 `data_changed` 的数据回退到按格数判断）
 - 宽表格两侧浮动滚动提示 `← 左侧有 N 处变更` / `右侧有 N 处变更 →`，点击滚动到最近变更列
 - 总览面板高度根据视口动态适配（200~600 px clamp）确保水平滚动条始终可见；展开 / 折叠用局部 DOM 操作保留滚动位置
 - 版本对比默认选最近两个 SVN 版本；0 / 1 个版本的文件有降级 UI 提示
@@ -381,13 +389,13 @@ python tests\test_svn_update.py   # 9 用例
 python tests\test_git_helper.py   # 30 用例
 
 # 8) VCS API 集成（需要 git）
-python tests\test_vcs_api.py      # 14 用例
+python tests\test_vcs_api.py      # 27 用例
 
 # 9) 数据指纹单元测试（无需 SVN / git）
 python tests\test_xml_fingerprint.py # 64 用例
 
 # 10) 前端渲染和语言（需要 Node.js 22+）
-node --test tests/test_frontend.js # 12 用例
+node --test tests/test_frontend.js # 16 用例
 
 # 11) 手工 UI 测试（需要 svn CLI）
 tests\setup_demo_svn.bat        # 在 %TEMP%\xmldev_demo_svn\ 搭一个三方对齐的演示仓库

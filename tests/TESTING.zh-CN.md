@@ -42,7 +42,7 @@ python tests\test_xml_fingerprint.py
 node --test tests/test_frontend.js
 ```
 
-新增 Git 集成测试（含工作区为仓库子目录、Windows 8.3 短路径场景）、VCS API 集成测试和 `xml_fingerprint` 数据指纹测试（纯单元测试：规范给出的基准指纹、应保持/应改变指纹的各类改动、坐标算法、错误处理）。SVN 测试只创建临时本地 file:// 仓库，需要 PATH 中有 `svn` 和 `svnadmin`；Git 测试需要 PATH 中有 `git`；前端测试需要 Node.js 22+。完整本地套件当前共 230 个测试。
+新增 Git 集成测试（含工作区为仓库子目录、Windows 8.3 短路径场景）、VCS API 集成测试（含文件列表圆点、对比结果和总览统计背后的数据指纹判定，基于真实的临时 Git 仓库）、`xml_fingerprint` 数据指纹测试（纯单元测试：规范给出的基准指纹、应保持/应改变指纹的各类改动、坐标算法、错误处理）和前端的指纹提示渲染。SVN 测试只创建临时本地 file:// 仓库，需要 PATH 中有 `svn` 和 `svnadmin`；Git 测试需要 PATH 中有 `git`；前端测试需要 Node.js 22+。完整本地套件当前共 247 个测试。
 
 预期输出末尾：
 

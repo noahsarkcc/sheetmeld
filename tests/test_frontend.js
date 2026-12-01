@@ -212,3 +212,96 @@ test('unknown API errors retain their diagnostic message', async () => {
   const message = await a.run("api('/unknown').catch(error=>error.message)");
   assert.equal(message, 'SVN diagnostic');
 });
+
+const fingerprint = { version: 'sheet-data-v1', old: 'a1'.repeat(32), new: 'b2'.repeat(32) };
+const shortTitle = `title="sheet-data-v1: ${fingerprint.old.slice(0, 12)} \u2192 ${fingerprint.new.slice(0, 12)}"`;
+
+test('summaryHasData prefers the fingerprint verdict over the row counts', () => {
+  const a = app();
+  assert.equal(a.run('summaryHasData({data_changed:false,total_added_rows:4})'), false);
+  assert.equal(a.run('summaryHasData({data_changed:true})'), true);
+  // added / deleted files carry no verdict: the rows decide
+  assert.equal(a.run('summaryHasData({has_changes:true,total_added_rows:4})'), true);
+  assert.equal(a.run('summaryHasData({has_changes:true,total_removed_rows:0})'), false);
+  assert.equal(a.run('summaryHasData(undefined)'), false);
+});
+
+test('fingerprint tooltips are escaped and optional', () => {
+  const a = app();
+  assert.equal(a.run('fingerprintTitleAttr(null)'), '');
+  assert.equal(a.run('fingerprintTitleAttr({version:"v",old:"",new:"b"})'), '');
+  a.context.fp = fingerprint;
+  assert.equal(a.run('fingerprintTitleAttr(fp)'), ` ${shortTitle}`);
+  const hostileTitle = a.run(`fingerprintTitleAttr({version:'<img src=x onerror=alert(1)>',old:'"'.repeat(20),new:'b'})`);
+  assert.ok(!hostileTitle.includes('<img'));
+  assert.equal((hostileTitle.match(/"/g) || []).length, 2);
+});
+
+test('diff view tells a fingerprint-only change from a metadata-only one', () => {
+  const a = app(true);
+  const render = (summary, data_fingerprint = fingerprint) => {
+    a.context.diff = { sheets: {}, summary, data_fingerprint };
+    a.run("state.diff=diff;state.activeSheet=null;renderDiffView(document.getElementById('content'));");
+    return a.get('content').innerHTML;
+  };
+  a.run("I18N.current='en';");
+  const meta = render({ has_changes: false, data_changed: false });
+  assert.ok(meta.includes('No data changes (metadata only)'));
+  assert.ok(!meta.includes('fingerprint-changed'));
+  assert.ok(meta.includes(shortTitle));
+
+  const moved = render({ has_changes: false, data_changed: true });
+  assert.ok(moved.includes('No cell-level differences, but the data fingerprint changed'));
+  assert.ok(moved.includes('fingerprint-changed'));
+  assert.ok(!moved.includes('No data changes (metadata only)'));
+  assert.ok(moved.includes(shortTitle));
+
+  a.run("I18N.current='zh';");
+  assert.ok(render({ has_changes: false, data_changed: true }).includes('数据指纹已变化'));
+  // no fingerprint at all (.xlsx, other XML): the old message, nothing to show
+  const none = render({ has_changes: false, data_changed: false }, null);
+  assert.ok(none.includes('无数据变更'));
+  assert.ok(!none.includes('title='));
+  // real cell changes keep their counts and never get the notices
+  const counts = render({ has_changes: true, data_changed: true, total_added_rows: 0,
+    total_removed_rows: 0, total_modified_cells: 2 });
+  assert.ok(counts.includes('~2'));
+  assert.ok(!counts.includes('fingerprint-changed'));
+  assert.ok(!counts.includes('无数据变更'));
+});
+
+test('version overview separates fingerprint-only changes from metadata-only ones', () => {
+  const a = app(true);
+  a.context.overview = {
+    rev_old_label: 'abc1234', rev_new_label: 'def5678', total_files: 4, data_changed_files: 2,
+    files: [
+      { file: 'looks.xml', status: 'modified', summary: { has_changes: false, data_changed: false },
+        diff: { data_fingerprint: { ...fingerprint, new: fingerprint.old } } },
+      { file: 'spaces.xml', status: 'modified', summary: { has_changes: false, data_changed: true },
+        diff: { data_fingerprint: fingerprint } },
+      { file: 'values.xml', status: 'modified',
+        summary: { has_changes: true, data_changed: true, total_modified_cells: 3 }, diff: {} },
+      { file: 'book.xlsx', status: 'modified', summary: { has_changes: false, data_changed: false }, diff: {} },
+    ],
+  };
+  const render = filter => {
+    a.run(`state.overviewFilter='${filter}';state.overviewFiles=overview;state.overviewExpanded={};` +
+      "renderOverviewView(document.getElementById('content'));");
+    return a.get('content').innerHTML;
+  };
+  a.run("I18N.current='en';");
+  const all = render('all');
+  assert.equal((all.match(/class="ov-badge fingerprint"/g) || []).length, 1);
+  assert.equal((all.match(/class="ov-badge meta"/g) || []).length, 2);
+  assert.ok(all.includes('Fingerprint changed'));
+  assert.ok(all.includes('Metadata only'));
+  assert.ok(all.includes('2 with data changes'));
+  assert.ok(all.includes(shortTitle));
+  assert.ok(all.includes('~3'));
+
+  const dataOnly = render('data-only');
+  assert.ok(dataOnly.includes('spaces.xml'));
+  assert.ok(dataOnly.includes('values.xml'));
+  assert.ok(!dataOnly.includes('looks.xml'));
+  assert.ok(!dataOnly.includes('book.xlsx'));
+});

@@ -457,6 +457,9 @@ body {
 .diff-stats .no-changes {
   color: var(--text-dim);
 }
+.diff-stats .no-changes.fingerprint-changed {
+  color: var(--yellow);
+}
 .diff-blocks {
   display: inline-flex;
   gap: 2px;
@@ -693,6 +696,7 @@ body {
 .ov-badge.del { border: 1px solid var(--red); color: var(--red); }
 .ov-badge.mod { border: 1px solid var(--yellow); color: var(--yellow); }
 .ov-badge.meta { border: 1px solid var(--border); color: var(--text-dim); }
+.ov-badge.fingerprint { border: 1px solid var(--yellow); color: var(--yellow); }
 .ov-badge.err { border: 1px solid var(--red); color: var(--red); background: var(--red-bg); }
 
 .ov-file-detail {
