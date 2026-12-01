@@ -4,17 +4,28 @@
 
 All notable changes to SheetMeld are documented here. Format roughly follows [Keep a Changelog](https://keepachangelog.com/).
 
-## Unreleased
+## v1.7.0 (2026-12-01)
 
-Data fingerprint for SpreadsheetML workbooks.
+Data fingerprint for more accurate change detection.
+
+**Improvements**
+- Changes the old cell comparison could not see (trailing whitespace, Number ↔ String type, formulas, sheet list or order) are now flagged as data changes, judged by the shared `sheet-data-v1` data fingerprint.
+- When a file has no cell-level differences, the diff view and the version overview now tell "data fingerprint changed" apart from "metadata only", and the file-list dots follow the same rule; hover the notice or badge to see the old and new fingerprint.
+- Edits that only touch fonts, fills, rich-text tags, comments or the file encoding keep the grey "metadata only" status.
+- Files without a fingerprint (`.xlsx` / `.xls`, XML that is not SpreadsheetML, unreadable content) keep the previous cell-comparison rule.
 
 **Internal / API**
 - New `xml_fingerprint.py`: `fingerprint_xml(xml_bytes)` returns a SHA-256 data fingerprint (algorithm `sheet-data-v1`) of an Excel 2003 XML file, computed from the sheet names and the position, type, text and formula of every non-empty cell. Style, font, rich-text tag, comment and other view-only edits keep the fingerprint; value, type, whitespace, formula and cell-position changes alter it.
-- The export back end and SheetMeld share this one function. The module uses only the standard library, takes raw bytes (UTF-8 / UTF-16 are detected by the XML parser), and raises `ValueError` for malformed XML, unsupported encodings and roots other than the SpreadsheetML `Workbook`.
+- The export back end and SheetMeld are meant to share this one function. The module uses only the standard library, takes raw bytes (UTF-8 / UTF-16 are detected by the XML parser), and raises `ValueError` for malformed XML, unsupported encodings and roots other than the SpreadsheetML `Workbook`.
+- `server.py` decides "did the data change?" with `_data_change()` on the raw bytes of both sides and falls back to the cell diff when either side has no fingerprint. `/api/vcs/modified-classify` uses it for the dot colour; `/api/diff/{local,revisions,overview}` results gain `summary.data_changed` and, when available, `data_fingerprint` (`{version, old, new}`); `has_changes` keeps its cell-level meaning, so `has_changes: false` with `data_changed: true` is a fingerprint-only change. `/api/diff/overview` counts `has_data_changes` from the same verdict.
+- `/api/diff/revisions` now reads the working copy as raw bytes when it is one side of the comparison. `/api/diff/batch` and the semantic merge flow are unchanged.
+- CI: the Python 3.8 test job is pinned to `ubuntu-24.04`, because `ubuntu-latest` (26.04) has no Python 3.8 build.
 
 **Tests**
 - New `tests/test_xml_fingerprint.py` (64 cases): the three reference fingerprints, edits that must keep or change the fingerprint, the position algorithm (`ss:Index`, `ss:MergeAcross`, empty rows and cells), input validation, and a guard that the module imports only the standard library.
-- CI (`test.yml`) and the release workflow (`release.yml`) run the new suite; the full suite is now 230 cases (218 Python + 12 frontend).
+- `tests/test_vcs_api.py` grows from 14 to 27 cases, running against a real temporary Git repository: view-only edits (font and fill, comment, rich text, UTF-16 re-save) keep the dot grey; whitespace, type, formula and sheet-order changes turn it orange; the revisions endpoint including the working copy; overview counts including a type-only commit; fallbacks for XML that is not SpreadsheetML and for an unreadable working copy.
+- `tests/test_frontend.js` grows from 12 to 16 cases: the fingerprint verdict, escaped tooltips, the diff-view notice and the overview badges and filter.
+- CI (`test.yml`) and the release workflow (`release.yml`) run the new suite; the full suite is now 247 cases (231 Python + 16 frontend).
 
 ## v1.6.0 (2026-10-26)
 

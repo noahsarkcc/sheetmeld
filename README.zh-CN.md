@@ -7,7 +7,7 @@
 [![Tests](https://github.com/noahsarkcc/sheetmeld/actions/workflows/test.yml/badge.svg)](https://github.com/noahsarkcc/sheetmeld/actions/workflows/test.yml)
 [![Release](https://img.shields.io/github/v/release/noahsarkcc/sheetmeld)](https://github.com/noahsarkcc/sheetmeld/releases)
 
-> **v1.6.0** · 面向表格配置的语义化 Diff 与三方合并工具
+> **v1.7.0** · 面向表格配置的语义化 Diff 与三方合并工具
 
 SheetMeld 是一个零依赖、可本地运行的表格 Diff 工具，专为以 Excel 表格（`.xml` / `.xlsx` / `.xls`）维护的结构化配置数据而设计。它自动过滤样式、窗口状态、列宽等元数据噪音，**只呈现真正的数据变更**，并提供基于行 ID 的智能匹配、单元格级三方语义合并，以及 SVN / Git 双版本控制集成。
 
@@ -57,7 +57,7 @@ SheetMeld 是一个零依赖、可本地运行的表格 Diff 工具，专为以 
 
 | 类别 | 能力 |
 |---|---|
-| **Diff 核心** | 四种模式：本地变更（工作副本 vs BASE）、版本对比（任意两个 SVN 版本）、浏览（解析后表格视图）、版本总览（GitHub 风格的 "Files changed"，一次查看两个版本间所有文件的变更）。自动 ID 列检测按内容匹配行而非行号，插入 / 删除不会产生级联假修改。注释列（无表头）自动从 Diff 排除。修改单元格内智能 token 级高亮（数字 / 单词整块对比），支持内联 / 分行（旧值、新值上下两行）视图切换。 |
+| **Diff 核心** | 四种模式：本地变更（工作副本 vs BASE）、版本对比（任意两个 SVN 版本）、浏览（解析后表格视图）、版本总览（GitHub 风格的 "Files changed"，一次查看两个版本间所有文件的变更）。自动 ID 列检测按内容匹配行而非行号，插入 / 删除不会产生级联假修改。注释列（无表头）自动从 Diff 排除。修改单元格内智能 token 级高亮（数字 / 单词整块对比），支持内联 / 分行（旧值、新值上下两行）视图切换。数据指纹（`sheet-data-v1`）决定文件的数据是否真的变化：行尾空白、单元格类型、公式、工作表顺序等改动即使逐格对比没有差异也会被标出，只改字体、底色、批注的修改仍是「仅元数据」。 |
 | **三方合并** | `BASE / 本地 / 远程` 单元格级 + 行级自动合并（仅 `.xml`）。同一单元格双方改不同值、删除 vs 修改、双方加同 ID 不同内容可逐项手动决议后写回原 XML。 |
 | **SVN 集成** | 远程版本轮询（顶部横幅提醒）；智能更新分类处理冲突（保留我的 / 用最新 / 跳过 / 对 `.xml` 进入语义合并）。冲突时基于 SVN 的 `.r<old>` / `.mine` / `.r<new>` 旁路文件做真三方对比，并走统一合并队列，整目录 `svn update` 不会把冲突标记冻进文件。版本历史经远程 URL 获取，无需 `svn update`。 |
 | **格式与体验** | 可解析 `.xml`（SpreadsheetML 2003）、`.xlsx`（Office Open XML）和 `.xls`，统一 Diff 视图；可配置表头起始行，支持前几行是 obj/type/desc/key 等元信息的特殊表格；多 Sheet、多工作区、文件变更自动刷新、大表格分批渲染。 |
@@ -212,11 +212,11 @@ node --test tests/test_frontend.js
 - `test_regressions.py`：10 个 XML/API 用例，覆盖编码/BOM、富文本替换、稀疏列和工作表结构拦截
 - `test_svn_update.py`：9 个真实 SVN 集成用例，仅使用临时本地仓库
 - `test_git_helper.py`：30 个 Git 集成用例，仅使用临时本地仓库，覆盖修改/新增/删除/冲突文件、工作区为仓库子目录、版本历史和 Windows 短路径
-- `test_vcs_api.py`：14 个 VCS 分发 API 用例，覆盖 SVN/Git 检测与切换、能力守卫、旧路由和子目录工作区
+- `test_vcs_api.py`：27 个 VCS 分发 API 用例，覆盖 SVN/Git 检测与切换、能力守卫、旧路由、子目录工作区和数据指纹判定（圆点颜色、对比结果、总览统计）
 - `test_xml_fingerprint.py`：64 个数据指纹用例，覆盖规范给出的三条基准指纹、应保持/应改变指纹的各类改动（样式、批注、富文本、编码、坐标、类型、公式、页签）、坐标算法和错误处理
-- `test_frontend.js`：12 个渲染与语言用例，覆盖转义、行位移及工作表提示中英文切换
+- `test_frontend.js`：16 个渲染与语言用例，覆盖转义、行位移、指纹提示与徽标及工作表提示中英文切换
 
-完整套件共 **230 个用例**。SVN 集成测试需要 PATH 中有 `svn` 和 `svnadmin`，Git 测试需要 `git`，缺失时都会明确跳过；前端测试需要 Node.js 22+。这些是测试工具，运行打包后的应用不需要安装它们。
+完整套件共 **247 个用例**。SVN 集成测试需要 PATH 中有 `svn` 和 `svnadmin`，Git 测试需要 `git`，缺失时都会明确跳过；前端测试需要 Node.js 22+。这些是测试工具，运行打包后的应用不需要安装它们。
 
 完整的手工测试流程见 [tests/TESTING.zh-CN.md](tests/TESTING.zh-CN.md)。
 

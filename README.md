@@ -7,7 +7,7 @@
 [![Tests](https://github.com/noahsarkcc/sheetmeld/actions/workflows/test.yml/badge.svg)](https://github.com/noahsarkcc/sheetmeld/actions/workflows/test.yml)
 [![Release](https://img.shields.io/github/v/release/noahsarkcc/sheetmeld)](https://github.com/noahsarkcc/sheetmeld/releases)
 
-> **v1.6.0** · Semantic diff and three-way merge for spreadsheet-based configuration data
+> **v1.7.0** · Semantic diff and three-way merge for spreadsheet-based configuration data
 
 SheetMeld is a zero-dependency, locally-runnable diff tool for structured configuration data maintained as Excel spreadsheets (`.xml` / `.xlsx` / `.xls`). It automatically filters out style, window-state, and column-width noise to show **only the real data changes**, with ID-based smart row matching, cell-level three-way semantic merge, and SVN / Git dual version control integration.
 
@@ -57,7 +57,7 @@ SheetMeld is a zero-dependency, locally-runnable diff tool for structured config
 
 | Category | Capability |
 |---|---|
-| **Diff core** | Four modes: local changes (working copy vs BASE), revision compare (any two SVN revisions), browse (parsed tables), and overview (GitHub-style "Files changed" across two revisions). Auto ID-column detection matches rows by content instead of row number, so inserts/deletes don't cascade into false diffs. Comment-column filtering ignores header-less annotation data. Smart token-level highlighting inside modified cells (digits/words as whole blocks), with switchable inline / split (old vs new on two lines) views. |
+| **Diff core** | Four modes: local changes (working copy vs BASE), revision compare (any two SVN revisions), browse (parsed tables), and overview (GitHub-style "Files changed" across two revisions). Auto ID-column detection matches rows by content instead of row number, so inserts/deletes don't cascade into false diffs. Comment-column filtering ignores header-less annotation data. Smart token-level highlighting inside modified cells (digits/words as whole blocks), with switchable inline / split (old vs new on two lines) views. A data fingerprint (`sheet-data-v1`) decides whether a file's data really changed: whitespace, cell-type, formula and sheet-order edits are flagged even when no cell differs, while font, fill and comment edits stay "metadata only". |
 | **Three-way merge** | Cell-level + row-level auto merge over `BASE / MINE / THEIRS` (`.xml` only). Same-cell conflicts, delete-vs-edit, and same-ID-different-content additions can be resolved one by one and written back to the original XML. |
 | **SVN integration** | Polls the remote repository for new revisions (top banner reminder); smart update with conflict categorization (keep mine / take latest / skip / semantic merge for `.xml`). On conflict, a true three-way comparison uses SVN's `.r<old>` / `.mine` / `.r<new>` sidecars and a unified merge queue, so the directory `svn update` never freezes conflict markers into your files. Revision history via the remote URL — no `svn update` required. |
 | **Format & UX** | Parses `.xml` (SpreadsheetML 2003), `.xlsx` (Office Open XML), and `.xls` with a unified diff view. Configurable header row for tables with metadata rows (obj/type/desc/key) before the actual column headers. Multi-sheet, multi-workspace, auto-refresh on file change, batch rendering for large tables. |
@@ -212,11 +212,11 @@ Current coverage:
 - `test_regressions.py`: 10 XML/API cases covering encoding/BOM, rich-text replacement, sparse columns, and worksheet-structure guards
 - `test_svn_update.py`: 9 real SVN integration cases using disposable local repositories
 - `test_git_helper.py`: 30 Git integration cases using disposable local repositories, covering modified/added/deleted/conflicted files, workspaces that are repository subfolders, revision history, and Windows short paths
-- `test_vcs_api.py`: 14 VCS dispatch API cases covering SVN/Git detection and switching, capability guards, legacy routes, and subfolder workspaces
+- `test_vcs_api.py`: 27 VCS dispatch API cases covering SVN/Git detection and switching, capability guards, legacy routes, subfolder workspaces, and the data-fingerprint verdict (dot colours, diff results, overview counts)
 - `test_xml_fingerprint.py`: 64 data-fingerprint cases covering the three reference fingerprints, edits that must keep or change the fingerprint (styles, comments, rich text, encodings, coordinates, types, formulas, sheets), the position algorithm, and error handling
-- `test_frontend.js`: 12 rendering and localization cases covering escaping, shifted rows, and Chinese/English worksheet warnings
+- `test_frontend.js`: 16 rendering and localization cases covering escaping, shifted rows, fingerprint notices and badges, and Chinese/English worksheet warnings
 
-The full suite contains **230 cases**. The SVN integration suite requires `svn` and `svnadmin` on PATH and the Git suites require `git`; each explicitly skips when its tool is unavailable. Frontend tests require Node.js 22+. These tools are test dependencies and are not required to run the packaged app.
+The full suite contains **247 cases**. The SVN integration suite requires `svn` and `svnadmin` on PATH and the Git suites require `git`; each explicitly skips when its tool is unavailable. Frontend tests require Node.js 22+. These tools are test dependencies and are not required to run the packaged app.
 
 See [tests/TESTING.md](tests/TESTING.md) for the full manual test walkthrough.
 

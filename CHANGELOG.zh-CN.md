@@ -4,17 +4,28 @@
 
 SheetMeld 的所有重要变更都记录在这里，格式大致遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/) 风格。
 
-## 未发布
+## v1.7.0（2026-12-01）
 
-SpreadsheetML 工作簿的数据指纹。
+用数据指纹更准确地判断数据变更。
+
+**改进**
+- 过去逐格对比看不到的改动（行尾空白、Number ↔ String 类型、公式、工作表增减或顺序）现在会被识别为数据变更，由共享的 `sheet-data-v1` 数据指纹判定。
+- 逐格对比没有差异时，对比页和版本总览会区分「数据指纹变化」与「仅元数据」，文件列表的圆点遵循同一规则；悬停提示或徽标可以看到新旧指纹。
+- 只改字体、底色、富文本标签、批注或文件编码的修改，仍显示灰色的「仅元数据」。
+- 没有指纹的文件（`.xlsx` / `.xls`、不是 SpreadsheetML 的 XML、读不到内容）沿用之前的逐格对比规则。
 
 **内部 / API**
 - 新增 `xml_fingerprint.py`：`fingerprint_xml(xml_bytes)` 返回 Excel 2003 XML 的 SHA-256 数据指纹（算法 `sheet-data-v1`），由页签名以及每个非空单元格的位置、类型、文本、公式计算得出。只改样式、字体、富文本标签、批注等视图类内容时指纹不变；配置值、类型、首尾空格、公式或单元格位置变化时指纹随之变化。
-- 导表后台和 SheetMeld 共用这一个函数。模块只依赖标准库，接收原始字节（UTF-8 / UTF-16 由 XML 解析器识别），XML 格式错误、编码不支持或根节点不是 SpreadsheetML 的 `Workbook` 时抛出 `ValueError`。
+- 导表后台和 SheetMeld 约定共用这一个函数。模块只依赖标准库，接收原始字节（UTF-8 / UTF-16 由 XML 解析器识别），XML 格式错误、编码不支持或根节点不是 SpreadsheetML 的 `Workbook` 时抛出 `ValueError`。
+- `server.py` 用 `_data_change()` 对两侧的原始字节判定「数据有没有变」，任意一侧没有指纹时回退到逐格对比。`/api/vcs/modified-classify` 用它决定圆点颜色；`/api/diff/{local,revisions,overview}` 的结果新增 `summary.data_changed`，并在可用时带 `data_fingerprint`（`{version, old, new}`）；`has_changes` 仍是逐格对比的含义，因此 `has_changes: false` 且 `data_changed: true` 就是仅指纹变化。`/api/diff/overview` 的 `has_data_changes` 按同一判定统计。
+- `/api/diff/revisions` 在比较的一侧是工作副本时，改为读取原始字节。`/api/diff/batch` 和语义合并流程不变。
+- CI：Python 3.8 的测试任务固定在 `ubuntu-24.04` 上运行，因为 `ubuntu-latest`（26.04）没有 Python 3.8 的构建。
 
 **测试**
 - 新增 `tests/test_xml_fingerprint.py`（64 个用例）：规范给出的三条基准指纹、应保持 / 应改变指纹的各类改动、坐标算法（`ss:Index`、`ss:MergeAcross`、空行与空格子）、输入校验，以及模块只依赖标准库的约束检查。
-- CI（`test.yml`）和发布流程（`release.yml`）都会运行新增测试；全量测试现为 230 个用例（Python 218 + 前端 12）。
+- `tests/test_vcs_api.py` 从 14 个增加到 27 个用例，基于真实的临时 Git 仓库：纯视图类修改（字体与底色、批注、富文本、UTF-16 另存）保持灰点；空白、类型、公式、工作表顺序的改动变为橙点；覆盖含工作副本的版本对比接口、含「只改类型」提交的总览统计，以及非 SpreadsheetML XML 和无法读取工作副本时的回退。
+- `tests/test_frontend.js` 从 12 个增加到 16 个用例：指纹判定、转义后的提示文本、对比页提示和总览的徽标与过滤。
+- CI（`test.yml`）和发布流程（`release.yml`）都会运行新增测试；全量测试现为 247 个用例（Python 231 + 前端 16）。
 
 ## v1.6.0（2026-10-26）
 
